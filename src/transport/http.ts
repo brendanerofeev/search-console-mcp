@@ -1,13 +1,5 @@
 import { createServer, IncomingMessage, ServerResponse } from "http";
 import { timingSafeEqual } from "crypto";
-import { readFile } from "fs/promises";
-import { join, extname, normalize } from "path";
-import { fileURLToPath } from "url";
-import { dirname } from "path";
-import { handleApi } from "../web/api.js";
-import {
-  uiEnabled, hasSession, passwordMatches, createSession, sessionCookie, clearCookie,
-} from "../web/auth.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -42,55 +34,20 @@ function isAuthorised(req: IncomingMessage): boolean {
   return (bearer !== "" && safeEqual(bearer, expected)) || (alt !== "" && safeEqual(alt, expected));
 }
 
-const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), "../web/public");
+/**
+ * Former reporting-dashboard surface.
+ *
+ * Retired by decision: Maproom is the reporting home. These paths used to answer
+ * from the central store behind a separate UI password and cookie. They must be
+ * gone for every caller — including one holding a still-valid MCP bearer token —
+ * so the check runs before authentication and returns 410 with no data.
+ */
+const RETIRED_DASHBOARD_PATHS = new Set([
+  "/", "/index.html", "/app.js", "/styles.css", "/dashboard", "/login", "/logout",
+]);
 
-const MIME: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".ico": "image/x-icon",
-};
-
-/** Read a JSON request body, capped so a large POST cannot exhaust memory. */
-async function readJsonBody(req: IncomingMessage, limit = 1_000_000): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > limit) throw new Error("Request body too large");
-    chunks.push(chunk as Buffer);
-  }
-  if (!chunks.length) return undefined;
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    return undefined;
-  }
-}
-
-function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
-  res.writeHead(status, { "Content-Type": "application/json", ...headers });
-  res.end(JSON.stringify(body));
-}
-
-/** Serve a static asset from the UI bundle, refusing to escape PUBLIC_DIR. */
-async function serveStatic(res: ServerResponse, pathname: string): Promise<boolean> {
-  const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
-  // normalize() collapses ../ before we join, so a crafted path cannot walk out.
-  const target = join(PUBLIC_DIR, normalize(rel));
-  if (!target.startsWith(PUBLIC_DIR)) return false;
-  try {
-    const data = await readFile(target);
-    res.writeHead(200, {
-      "Content-Type": MIME[extname(target)] ?? "application/octet-stream",
-      "Cache-Control": "no-cache",
-    });
-    res.end(data);
-    return true;
-  } catch {
-    return false;
-  }
+function isRetiredDashboardPath(pathname: string): boolean {
+  return RETIRED_DASHBOARD_PATHS.has(pathname) || pathname.startsWith("/api/");
 }
 
 /**
@@ -100,7 +57,14 @@ async function serveStatic(res: ServerResponse, pathname: string): Promise<boole
 export function startSseServer(
   createServerInstance: () => McpServer,
   port: number = 3000,
-): Promise<{ close: () => void }> {
+  /**
+   * Optional listen host. Production passes nothing, which keeps the existing
+   * all-interface bind untouched. Tests pass "127.0.0.1" so an owned test
+   * listener cannot accept LAN traffic — a loopback URL alone does not make the
+   * socket loopback.
+   */
+  host?: string,
+): Promise<{ close: () => void; address: () => string | { address: string; port: number } | null }> {
   const activeTransports = new Map<string, SSEServerTransport>();
 
   // Streamable HTTP (`POST /mcp`) alongside the legacy SSE pair.
@@ -109,8 +73,7 @@ export function startSseServer(
   // and a second POST /messages carrying ?sessionId. Plenty of clients only
   // speak the newer single-endpoint transport, and cannot reach this server at
   // all without it. Adding /mcp costs nothing and removes nothing — /sse and
-  // /messages keep working exactly as before for the dashboard and any
-  // existing client.
+  // /messages keep working exactly as before for any existing client.
   //
   // /mcp is STATELESS: a fresh McpServer and transport per request, nothing
   // retained between them.
@@ -165,57 +128,14 @@ export function startSseServer(
       return;
     }
 
-    // ---- Reporting UI (separate credential from the MCP bearer token) ----
-    if (uiEnabled()) {
-      if (req.method === "POST" && url.pathname === "/login") {
-        const body = (await readJsonBody(req)) as { password?: string } | undefined;
-        if (body?.password && passwordMatches(body.password)) {
-          sendJson(res, 200, { ok: true }, { "Set-Cookie": sessionCookie(createSession()) });
-        } else {
-          // Uniform delay-free 401; the password check itself is constant-time.
-          sendJson(res, 401, { error: "Invalid password" });
-        }
-        return;
-      }
-
-      if (req.method === "POST" && url.pathname === "/logout") {
-        sendJson(res, 200, { ok: true }, { "Set-Cookie": clearCookie() });
-        return;
-      }
-
-      if (url.pathname.startsWith("/api/")) {
-        // The UI session OR the MCP bearer token may call the API, so scripts
-        // and the dashboard share one surface.
-        if (!hasSession(req) && !isAuthorised(req)) {
-          sendJson(res, 401, { error: "Unauthorized" });
-          return;
-        }
-        try {
-          const body = req.method === "POST" ? await readJsonBody(req) : undefined;
-          const result = await handleApi(
-            url.pathname.slice(4),
-            url.searchParams,
-            req.method ?? "GET",
-            body
-          );
-          sendJson(res, result.status, result.body);
-        } catch (e) {
-          logger.error(`[UI API] ${(e as Error).message}`);
-          sendJson(res, 500, { error: (e as Error).message });
-        }
-        return;
-      }
-
-      // Static assets. index.html is public because the app itself renders the
-      // login form; every data path above is guarded.
-      if (
-        req.method === "GET" &&
-        !url.pathname.startsWith("/sse") &&
-        !url.pathname.startsWith("/messages") &&
-        !url.pathname.startsWith("/mcp")
-      ) {
-        if (await serveStatic(res, url.pathname)) return;
-      }
+    // Retired dashboard surface: refused before auth so a former UI cookie or a
+    // still-valid MCP bearer token cannot read anything through these paths.
+    if (isRetiredDashboardPath(url.pathname)) {
+      res.writeHead(410, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        error: "The MCP reporting dashboard has been retired. Maproom is the reporting surface.",
+      }));
+      return;
     }
 
     if (!isAuthorised(req)) {
@@ -309,13 +229,23 @@ export function startSseServer(
   });
 
   return new Promise((resolve) => {
-    httpServer.listen(port, () => {
-      logger.info(`🚀 Search Console MCP Server listening on http://localhost:${port} (/sse, /mcp)`);
+    httpServer.listen(port, host, () => {
+      // Report the address that was actually bound, not the one that was asked for:
+      // a probe must be able to assert loopback containment from the server itself.
+      const bound = httpServer.address();
+      const where =
+        bound !== null && typeof bound === "object" ? `${bound.address}:${bound.port}` : String(bound);
+      logger.info(`🚀 Search Console MCP Server listening on http://${where} (/sse, /mcp)`);
       resolve({
         close: () => {
           // Nothing to detach for /mcp — each request owns its transport and
           // releases it on response close.
           httpServer.close();
+        },
+        address: () => {
+          const bound = httpServer.address();
+          if (bound === null || typeof bound === "string") return bound;
+          return { address: bound.address, port: bound.port };
         },
       });
     });

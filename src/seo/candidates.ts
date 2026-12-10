@@ -12,7 +12,13 @@
  * nothing at all. Absolute volume needs Google Ads Keyword Planner or a paid
  * tool; see docs. Treat impressions as "demand we can already see".
  */
-import { query } from '../store/db.js';
+import { centralQuery as query } from '../store/central.js';
+
+// A relational projection, not another cache: preserve the query-page grain and
+// resolve append-only source revisions before any opportunity aggregation.
+const HISTORY = `(select gsc_property as site_url, observed_at as date,
+                         query, page, clicks, impressions, ctr, position
+                    from seo.obs_search_performance_query_page_latest)`;
 
 /** Rough organic CTR by position. Used to spot ranking-fine-but-not-clicked. */
 const EXPECTED_CTR: Record<number, number> = {
@@ -44,9 +50,12 @@ export interface Candidate {
     /** Weighted position in the earlier half of the window, when available. */
     positionBefore: number | null;
     movement: number | null;
-    /** Page Google currently associates with the query. */
+    /** Most impression-bearing observed page in this report window, not a current-rank claim. */
     page: string | null;
     pagesCompeting: number;
+    /** Query marginals preferred; joint-history fallback is explicit and never unioned into them. */
+    metricGrain: string;
+    metricSpanDays: number;
     ctr: number;
     expectedCtr: number;
     /** Estimated extra monthly clicks if the fix lands. */
@@ -64,6 +73,7 @@ interface Row {
     pos_after: string | null;
     pages: string;
     top_page: string | null;
+    metric_grain: string;
 }
 
 export interface MineOptions {
@@ -85,34 +95,51 @@ export async function mineCandidates(opts: MineOptions): Promise<Candidate[]> {
     const minImpressions = opts.minImpressions ?? 10;
 
     const rows = await query<Row>(
-        `WITH span AS (
-           SELECT MIN(date) AS lo, MAX(date) AS hi
-             FROM rank_daily WHERE site_url = $1 AND date >= CURRENT_DATE - $2::int
-         ), mid AS (SELECT (lo + ((hi - lo) / 2))::date AS m FROM span)
-         SELECT r.query,
-                (SELECT (hi - lo) + 1 FROM span)                AS span_days,
-                SUM(r.impressions)                              AS impressions,
-                SUM(r.clicks)                                   AS clicks,
-                CASE WHEN SUM(r.impressions) > 0
-                     THEN SUM(r.position * r.impressions) / SUM(r.impressions) END AS position,
-                CASE WHEN SUM(r.impressions) FILTER (WHERE r.date <  m.m) > 0
-                     THEN SUM(r.position * r.impressions) FILTER (WHERE r.date <  m.m)
-                        / SUM(r.impressions) FILTER (WHERE r.date <  m.m) END      AS pos_before,
-                CASE WHEN SUM(r.impressions) FILTER (WHERE r.date >= m.m) > 0
-                     THEN SUM(r.position * r.impressions) FILTER (WHERE r.date >= m.m)
-                        / SUM(r.impressions) FILTER (WHERE r.date >= m.m) END      AS pos_after,
-                COUNT(DISTINCT r.page) FILTER (WHERE r.page <> '' AND r.impressions > 0) AS pages,
-                (ARRAY_AGG(r.page ORDER BY r.impressions DESC) FILTER (WHERE r.page <> ''))[1] AS top_page
-           FROM rank_daily r, mid m
-          WHERE r.site_url = $1 AND r.date >= CURRENT_DATE - $2::int
-          GROUP BY r.query
-         HAVING SUM(r.impressions) >= $3`,
-        [opts.siteUrl, days, minImpressions]
+        `WITH marginal AS (
+           SELECT DISTINCT ON (q.site_id,q.observed_at,q.keyword_id,q.device,q.country)
+                  q.observed_at AS date,lower(regexp_replace(btrim(q.query),'[[:space:]]+',' ','g')) AS query,q.clicks,q.impressions,q.position
+             FROM seo.obs_search_performance_query q
+             JOIN seo.site s ON s.id=q.site_id
+             LEFT JOIN seo.collection_run cr ON cr.id=q.collection_run_id
+            WHERE s.gsc_property=$1 AND q.observed_at>=CURRENT_DATE-$2::int
+              AND (q.collection_run_id IS NULL OR cr.status='ok')
+            ORDER BY q.site_id,q.observed_at,q.keyword_id,q.device,q.country,q.collected_at DESC,q.id DESC
+         ), joint AS (
+           SELECT date,lower(regexp_replace(btrim(query),'[[:space:]]+',' ','g')) AS query,
+                  page,clicks,impressions,position
+             FROM ${HISTORY} history WHERE site_url=$1 AND date>=CURRENT_DATE-$2::int
+         ), metrics AS (
+           SELECT date,query,clicks,impressions,position,'date-query-device-country'::text AS metric_grain FROM marginal
+           UNION ALL
+           SELECT date,query,clicks,impressions,position,'date-query-page'::text FROM joint
+            WHERE NOT EXISTS (SELECT 1 FROM marginal)
+         ), page_totals AS (
+           SELECT query,page,sum(impressions) AS impressions FROM joint
+            WHERE page<>'' AND impressions>0 GROUP BY query,page
+         ), ownership AS (
+           SELECT query,count(*) AS pages,
+                  (array_agg(page ORDER BY impressions DESC,page))[1] AS top_page
+             FROM page_totals GROUP BY query
+         ), span AS (
+           SELECT min(date) AS lo,max(date) AS hi FROM metrics
+         ), mid AS (SELECT (lo+((hi-lo)/2))::date AS m FROM span)
+         SELECT r.query,(SELECT (hi-lo)+1 FROM span) AS span_days,
+                sum(r.impressions) AS impressions,sum(r.clicks) AS clicks,
+                (sum(r.position*r.impressions)/nullif(sum(r.impressions),0)) AS position,
+                (sum(r.position*r.impressions) FILTER(WHERE r.date<m.m)
+                  /nullif(sum(r.impressions) FILTER(WHERE r.date<m.m),0)) AS pos_before,
+                (sum(r.position*r.impressions) FILTER(WHERE r.date>=m.m)
+                  /nullif(sum(r.impressions) FILTER(WHERE r.date>=m.m),0)) AS pos_after,
+                coalesce(o.pages,0) AS pages,o.top_page,max(r.metric_grain) AS metric_grain
+           FROM metrics r CROSS JOIN mid m LEFT JOIN ownership o ON o.query=r.query
+          GROUP BY r.query,o.pages,o.top_page
+         HAVING sum(r.impressions)>0 AND sum(r.impressions)>=$3`,        [opts.siteUrl, days, minImpressions]
     );
 
     // Normalise impressions to a monthly rate so upside figures are comparable.
     //
-    // Scale by the days actually PRESENT, not the days requested. The archive is
+    // Scale by the observed calendar span, not the requested window. Missing
+    // query dates do not establish either zero traffic or failed collection. The archive is
     // younger than most windows people ask for, and using the requested window
     // silently understates every estimate (11 days of data asked for over 90
     // reports ~1/8th of the real rate) — which would distort the prioritisation
@@ -142,19 +169,19 @@ export async function mineCandidates(opts: MineOptions): Promise<Candidate[]> {
             opportunity = 'cannibalised';
             clickUpside = monthlyImpressions * (expectedCtr(Math.max(1, position - 5)) - ctr);
             score = Math.min(100, Math.log10(impressions + 1) * 22 + pages * 6);
-            reason = `${pages} of your pages compete for this query (avg position ${position.toFixed(1)}); Google is splitting signals between them.`;
+            reason = `${pages} URLs appeared for this query (average position ${position.toFixed(1)}). Review intent and intended page ownership; multiple ranking URLs alone do not prove cannibalisation.`;
         } else if (position >= 11 && position <= 20) {
             // The classic quick win: page 2, one push from page 1.
             opportunity = 'striking_distance';
             clickUpside = monthlyImpressions * (expectedCtr(8) - ctr);
             score = Math.min(100, Math.log10(impressions + 1) * 26 + (20 - position) * 2.5);
-            reason = `Position ${position.toFixed(1)} — page 2. Reaching the top 10 would be worth roughly ${Math.round(clickUpside)} clicks/month.`;
+            reason = `Position ${position.toFixed(1)} — page 2. Under the heuristic CTR assumption, reaching the top 10 is estimated at ${Math.round(clickUpside)} additional clicks/month, not a measured outcome.`;
         } else if (position <= 10 && ctr < expected * 0.5 && impressions >= minImpressions * 2) {
             // Ranking is fine; the listing is not being clicked.
             opportunity = 'low_ctr';
             clickUpside = monthlyImpressions * (expected - ctr);
             score = Math.min(100, Math.log10(impressions + 1) * 24 + 20);
-            reason = `Ranking ${position.toFixed(1)} but CTR is ${(ctr * 100).toFixed(1)}% vs ~${(expected * 100).toFixed(0)}% expected — a title/meta problem, not a ranking problem.`;
+            reason = `Ranking ${position.toFixed(1)} with CTR ${(ctr * 100).toFixed(1)}% versus a heuristic ${(expected * 100).toFixed(0)}% benchmark. Review snippet, intent and search-result mix; this does not establish a title/meta defect.`;
         } else if (movement != null && movement <= -5) {
             opportunity = 'falling';
             clickUpside = monthlyImpressions * (expectedCtr(after ?? position) - ctr);
@@ -169,7 +196,7 @@ export async function mineCandidates(opts: MineOptions): Promise<Candidate[]> {
             opportunity = 'deep_potential';
             clickUpside = monthlyImpressions * (expectedCtr(8) - ctr);
             score = Math.min(100, Math.log10(impressions + 1) * 16 + Math.max(0, (60 - position) / 4));
-            reason = `Position ${position.toFixed(1)} with ${Math.round(monthlyImpressions)} impressions/month — Google sees the relevance but ranks you far down. Needs real content work.`;
+            reason = `Position ${position.toFixed(1)}, with an estimated ${Math.round(monthlyImpressions)} monthly impressions extrapolated from the archive span. Check indexing and intended page ownership before attributing the gap to content or authority.`;
         }
 
         return {
@@ -183,6 +210,8 @@ export async function mineCandidates(opts: MineOptions): Promise<Candidate[]> {
             movement: movement == null ? null : Number(movement.toFixed(1)),
             page: r.top_page,
             pagesCompeting: pages,
+            metricGrain: r.metric_grain,
+            metricSpanDays: spanDays,
             ctr: Number(ctr.toFixed(4)),
             expectedCtr: expected,
             clickUpside: Math.max(0, Math.round(clickUpside)),
@@ -230,7 +259,7 @@ export async function archiveSpan(siteUrl: string): Promise<ArchiveSpan> {
         `SELECT MIN(date)::text AS lo, MAX(date)::text AS hi,
                 (MAX(date) - MIN(date)) + 1 AS span,
                 COUNT(DISTINCT date)        AS held
-           FROM rank_daily WHERE site_url = $1`,
+           FROM ${HISTORY} history WHERE site_url = $1`,
         [siteUrl]
     );
     const spanDays = Number(row?.span ?? 0);
@@ -257,8 +286,8 @@ export function archiveNotes(span: ArchiveSpan, requestedDays: number): string[]
 
     if (span.spanDays === 0) {
         notes.push(
-            'The archive holds no rank history for this property, so nothing below is measured. ' +
-            'Run rank_backfill to recover the history Search Console still holds.'
+            'The joint query-page archive has no history for this property; page ownership evidence from this grain is unavailable. ' +
+            'Independent query marginals may still be measured. Use the central history/backfill workflow; the legacy rank_backfill writer is retired.'
         );
         return notes;
     }
@@ -266,18 +295,17 @@ export function archiveNotes(span: ArchiveSpan, requestedDays: number): string[]
     // Under half the requested window is the point where the multiplier starts
     // doing more work than the data.
     if (span.spanDays < requestedDays / 2) {
-        const factor = Math.round((30 / span.spanDays) * 10) / 10;
         notes.push(
-            `The archive holds ${span.spanDays} days (${span.from}..${span.to}) but ${requestedDays} days were requested, ` +
-            `so every monthly rate below is extrapolated ~${factor}x from that shorter window rather than measured across ${requestedDays} days. ` +
-            'Search Console keeps roughly 16 months and that window slides: run rank_backfill to recover the missing history before quoting these figures.'
+            `The joint query-page archive spans ${span.spanDays} days (${span.from}..${span.to}) but ${requestedDays} days were requested. ` +
+            'Query-marginal coverage can differ: check each candidate metricGrain and metricSpanDays before interpreting estimated monthly rates. ' +
+            'Use the central history/backfill workflow, not the retired legacy rank_backfill writer.'
         );
     }
 
     if (span.gapDays > 0) {
         notes.push(
-            `The archive is missing ${span.gapDays} day(s) inside its ${span.spanDays}-day span (${span.daysHeld} days actually hold data). ` +
-            'Rates are scaled by the full span, so they under-claim rather than inflate — but a gap this size means the sync did not run, or those days drew no impressions.'
+            `The joint archive has ${span.gapDays} date(s) without rows inside its ${span.spanDays}-day span (${span.daysHeld} dates carry observations). ` +
+            'These gaps do not distinguish quiet dates, filtered query data or collection omissions; they are not proof of zero traffic or failed sync.'
         );
     }
 

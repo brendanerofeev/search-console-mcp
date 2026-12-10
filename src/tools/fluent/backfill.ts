@@ -1,12 +1,9 @@
-import { backfillRankHistory } from '../../store/backfill.js';
-
-/** rank_backfill: recover a property's full available Search Console history. */
-export async function rankBackfillHandler(args: {
+/** Retired compatibility entrypoint; collection belongs to site-measurement. */
+export async function rankBackfillHandler(_args: {
     siteUrl: string;
     chunkDays?: number;
     force?: boolean;
     maxDays?: number;
 }) {
-    const r = await backfillRankHistory(args.siteUrl, args);
-    return { content: [{ type: 'text' as const, text: JSON.stringify(r, null, 2) }] };
+    throw new Error('rank_backfill is retired. Use the single site-measurement historical collection workflow; no legacy provider request or database write was started.');
 }

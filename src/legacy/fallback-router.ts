@@ -10,8 +10,6 @@ type LegacyHandler = (args: any) => Promise<any>;
 
 export const legacyFallbackMap: Record<string, LegacyHandler> = {
   // Sites & Accounts
-  sites_list: (args) => sitesFluent.sitesListHandler({ engine: "google" }),
-  sites_get: (args) => sitesFluent.sitesListHandler({ engine: "google" }),
   sites_add: (args) => sitesFluent.sitesManageHandler({ action: "add", siteUrl: args.siteUrl, engine: "google" }),
   sites_delete: (args) => sitesFluent.sitesManageHandler({ action: "delete", siteUrl: args.siteUrl, engine: "google" }),
   bing_sites_list: (args) => sitesFluent.sitesListHandler({ engine: "bing" }),
@@ -22,10 +20,7 @@ export const legacyFallbackMap: Record<string, LegacyHandler> = {
   accounts_remove: (args) => sitesFluent.accountsManageHandler({ action: "remove", accountId: args.accountId }),
 
   // Sitemaps
-  sitemaps_list: (args) => sitemapsFluent.sitemapsListHandler({ siteUrl: args.siteUrl, feedUrl: args.feedUrl, engine: "google" }),
   sitemaps_get: (args) => sitemapsFluent.sitemapsListHandler({ siteUrl: args.siteUrl, feedUrl: args.feedUrl, engine: "google" }),
-  sitemaps_submit: (args) => sitemapsFluent.sitemapsSubmitHandler({ siteUrl: args.siteUrl, feedUrl: args.feedUrl, engine: "google" }),
-  sitemaps_delete: (args) => sitemapsFluent.sitemapsDeleteHandler({ siteUrl: args.siteUrl, feedUrl: args.feedUrl, engine: "google" }),
   bing_sitemaps_list: (args) => sitemapsFluent.sitemapsListHandler({ siteUrl: args.siteUrl, engine: "bing" }),
   bing_sitemaps_submit: (args) => sitemapsFluent.sitemapsSubmitHandler({ siteUrl: args.siteUrl, feedUrl: args.feedUrl, engine: "bing" }),
   bing_sitemaps_delete: (args) => sitemapsFluent.sitemapsDeleteHandler({ siteUrl: args.siteUrl, feedUrl: args.feedUrl, engine: "bing" }),
@@ -34,21 +29,17 @@ export const legacyFallbackMap: Record<string, LegacyHandler> = {
   indexing_submit_url: (args) => indexingFluent.indexingSubmitHandler({ siteUrl: args.siteUrl, urls: [args.url], method: "standard", engine: args.engine ?? "google" }),
   indexing_batch_submit: (args) => indexingFluent.indexingSubmitHandler({ siteUrl: args.siteUrl, urls: args.urls, method: "standard", engine: args.engine ?? "google" }),
   indexing_remove_url: (args) => indexingFluent.indexingSubmitHandler({ siteUrl: args.siteUrl, urls: [args.url], method: "remove" }),
-  indexing_status: (args) => indexingFluent.indexingStatusHandler({ siteUrl: args.siteUrl, url: args.url, type: "status" }),
   bing_url_submit: (args) => indexingFluent.indexingSubmitHandler({ siteUrl: args.siteUrl, urls: [args.url], method: "standard", engine: "bing" }),
   bing_url_submit_batch: (args) => indexingFluent.indexingSubmitHandler({ siteUrl: args.siteUrl, urls: args.urlList, method: "standard", engine: "bing" }),
   bing_index_now: (args) => indexingFluent.indexingSubmitHandler({ urls: args.urlList, method: "index_now", host: args.host, key: args.key, keyLocation: args.keyLocation }),
   bing_url_submission_quota: (args) => indexingFluent.indexingStatusHandler({ siteUrl: args.siteUrl, type: "quota", engine: "bing" }),
 
   // Inspection & PageSpeed
-  inspection_inspect: (args) => inspectionFluent.inspectionInspectHandler({ siteUrl: args.siteUrl, urls: [args.url], engine: "google" }),
-  inspection_batch: (args) => inspectionFluent.inspectionInspectHandler({ siteUrl: args.siteUrl, urls: args.urls, engine: "google" }),
+  inspection_batch: (args) => inspectionFluent.inspectionInspectHandler({ siteUrl: args.siteUrl, urls: args.urls, engine: "google", requestId: args.requestId, operationId: args.operationId, requestIds: args.requestIds, context: args.context, siteId: args.siteId }),
   bing_url_info: (args) => inspectionFluent.inspectionInspectHandler({ siteUrl: args.siteUrl, urls: [args.url], engine: "bing" }),
-  pagespeed_analyze: (args) => inspectionFluent.pagespeedAnalyzeHandler({ url: args.url, strategy: args.strategy, category: args.category }),
   pagespeed_core_web_vitals: (args) => inspectionFluent.pagespeedAnalyzeHandler({ url: args.url, strategy: args.strategy, cwvOnly: true }),
 
   // Analytics & Trends
-  analytics_query: (args) => analyticsFluent.analyticsQueryHandler({ siteUrl: args.siteUrl, startDate: args.startDate, endDate: args.endDate, dimensions: args.dimensions, filters: args.filters, rowLimit: args.rowLimit, engine: "google" }),
   bing_analytics_query: (args) => analyticsFluent.analyticsQueryHandler({ siteUrl: args.siteUrl, startDate: args.startDate, endDate: args.endDate, dimensions: args.dimensions, filters: args.filters, rowLimit: args.rowLimit, engine: "bing" }),
   analytics_performance_summary: (args) => analyticsFluent.analyticsQueryHandler({ siteUrl: args.siteUrl, startDate: args.startDate, endDate: args.endDate, engine: "google" }),
   analytics_top_queries: (args) => analyticsFluent.analyticsQueryHandler({ siteUrl: args.siteUrl, dimensions: ["query"], rowLimit: args.limit ?? 10, engine: "google" }),
@@ -70,7 +61,6 @@ export const legacyFallbackMap: Record<string, LegacyHandler> = {
   bing_analytics_trends: (args) => analyticsFluent.analyticsCompareHandler({ siteUrl: args.siteUrl, mode: "trends", startDate: args.startDate, endDate: args.endDate, engine: "bing" }),
   analytics_drop_attribution: (args) => analyticsFluent.analyticsCompareHandler({ siteUrl: args.siteUrl, mode: "drop_attribution", startDate: args.startDate, endDate: args.endDate, engine: "google" }),
   bing_analytics_drop_attribution: (args) => analyticsFluent.analyticsCompareHandler({ siteUrl: args.siteUrl, mode: "drop_attribution", startDate: args.startDate, endDate: args.endDate, engine: "bing" }),
-  analytics_anomalies: (args) => analyticsFluent.analyticsAnomaliesHandler({ siteUrl: args.siteUrl, startDate: args.startDate, endDate: args.endDate, threshold: args.threshold, engine: "google" }),
   bing_analytics_detect_anomalies: (args) => analyticsFluent.analyticsAnomaliesHandler({ siteUrl: args.siteUrl, startDate: args.startDate, endDate: args.endDate, threshold: args.threshold, engine: "bing" }),
 
   // SEO Insights & Audits
@@ -98,7 +88,78 @@ export const legacyFallbackMap: Record<string, LegacyHandler> = {
   bing_sites_health: (args) => healthFluent.siteHealthCheckHandler({ siteUrl: args.siteUrl, engine: "bing" }),
   bing_crawl_issues: (args) => healthFluent.siteHealthCheckHandler({ siteUrl: args.siteUrl, level: "crawl_issues", engine: "bing" }),
   bing_crawl_stats: (args) => healthFluent.siteHealthCheckHandler({ siteUrl: args.siteUrl, level: "crawl_issues", engine: "bing" }),
-  compare_engines: (args) => healthFluent.compareEnginesHandler({ siteUrl: args.siteUrl, startDate: args.startDate, endDate: args.endDate, dimension: args.dimension, limit: args.limit })
+};
+
+/**
+ * Canonical registered tool each deprecated alias maps onto, used only to name a
+ * replacement in the deprecation log line. Behaviour is unchanged: the notice
+ * goes to stderr and never into a response payload.
+ */
+export const legacyReplacements: Record<string, string> = {
+  sites_add: "sites_manage",
+  sites_delete: "sites_manage",
+  bing_sites_list: "sites_list",
+  bing_sites_add: "sites_manage",
+  bing_sites_delete: "sites_manage",
+  accounts_list: "accounts_manage",
+  accounts_add_site: "accounts_manage",
+  accounts_remove: "accounts_manage",
+  sitemaps_get: "sitemaps_list",
+  bing_sitemaps_list: "sitemaps_list",
+  bing_sitemaps_submit: "sitemaps_submit",
+  bing_sitemaps_delete: "sitemaps_delete",
+  indexing_submit_url: "indexing_submit",
+  indexing_batch_submit: "indexing_submit",
+  indexing_remove_url: "indexing_submit",
+  bing_url_submit: "indexing_submit",
+  bing_url_submit_batch: "indexing_submit",
+  bing_index_now: "indexing_submit",
+  bing_url_submission_quota: "indexing_status",
+  inspection_batch: "inspection_inspect",
+  bing_url_info: "inspection_inspect",
+  pagespeed_core_web_vitals: "pagespeed_analyze",
+  bing_analytics_query: "analytics_query",
+  analytics_performance_summary: "analytics_query",
+  analytics_top_queries: "analytics_query",
+  analytics_top_pages: "analytics_query",
+  analytics_by_country: "analytics_query",
+  analytics_search_appearance: "analytics_query",
+  analytics_time_series: "analytics_query",
+  bing_analytics_time_series: "analytics_query",
+  bing_get_top_queries: "analytics_query",
+  bing_get_top_pages: "analytics_query",
+  bing_analytics_page: "analytics_query",
+  bing_analytics_page_query: "analytics_query",
+  bing_analytics_query_page: "analytics_query",
+  analytics_compare_periods: "analytics_compare",
+  bing_analytics_compare_periods: "analytics_compare",
+  analytics_trends: "analytics_compare",
+  bing_analytics_trends: "analytics_compare",
+  analytics_drop_attribution: "analytics_compare",
+  bing_analytics_drop_attribution: "analytics_compare",
+  bing_analytics_detect_anomalies: "analytics_anomalies",
+  seo_recommendations: "seo_audit",
+  bing_seo_recommendations: "seo_audit",
+  seo_quick_wins: "seo_audit",
+  seo_low_hanging_fruit: "seo_audit",
+  bing_opportunity_finder: "seo_audit",
+  seo_cannibalization: "seo_audit",
+  bing_seo_cannibalization: "seo_audit",
+  seo_striking_distance: "seo_audit",
+  bing_striking_distance: "seo_audit",
+  seo_lost_queries: "seo_audit",
+  bing_seo_lost_queries: "seo_audit",
+  seo_low_ctr_opportunities: "seo_audit",
+  bing_low_ctr_opportunities: "seo_audit",
+  seo_brand_vs_nonbrand: "seo_audit",
+  bing_brand_analysis: "seo_audit",
+  bing_keywords_stats: "seo_keywords_research",
+  bing_related_keywords: "seo_keywords_research",
+  bing_rank_traffic_stats: "seo_keywords_research",
+  sites_health_check: "site_health_check",
+  bing_sites_health: "site_health_check",
+  bing_crawl_issues: "site_health_check",
+  bing_crawl_stats: "site_health_check",
 };
 
 /**
@@ -107,6 +168,14 @@ export const legacyFallbackMap: Record<string, LegacyHandler> = {
 export async function executeLegacyFallback(name: string, args: any): Promise<any | null> {
   const handler = legacyFallbackMap[name];
   if (!handler) return null;
+  // Deprecation is a log line, never a payload change: handlers return byte-exact
+  // JSON in content[0].text, and a suffix there would break a consumer's JSON.parse.
+  const replacement = legacyReplacements[name];
+  if (replacement) {
+    console.error(
+      `DEPRECATED legacy tool "${name}": use "${replacement}" instead. "${name}" will be removed in a future release.`
+    );
+  }
   return await handler(args);
 }
 

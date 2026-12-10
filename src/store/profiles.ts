@@ -1,39 +1,34 @@
-/**
- * Per-site (per-customer) profiles.
- *
- * These properties belong to different customers in different markets. Rank is
- * location-dependent, so a single global default silently misreports it — a bare
- * query like "backflow testing" resolves differently for a searcher in Brisbane
- * than one in Perth. Every location/brand/competitor-sensitive setting therefore
- * resolves per site, from here.
- */
-import { query, queryOne, toDomain } from './db.js';
+import { centralQuery } from './central.js';
+import { centralWrite } from './central-writer.js';
 
 export interface SiteProfile {
     siteUrl: string;
     customer?: string;
     domain: string;
     ga4PropertyId?: string;
+    /** Empty means not configured, never an implicit market default. */
     country: string;
     language: string;
-    device: 'mobile' | 'desktop';
+    device: 'mobile' | 'desktop' | undefined;
     primaryLocation?: string;
     serviceAreas: string[];
     brandTerms: string[];
     competitors: string[];
+    /** Read projection of seo.keyword WHERE is_target, not an editable target list. */
     trackedQueries: string[];
+    /** Read-only programme scope and separate brand visibility, not approved SEO goals. */
+    measurementMode?: 'full' | 'brand-monitoring';
+    monitoredQueries?: string[];
     notes?: string;
-    /** What the business does — the half of keyword relevance GSC cannot supply. */
     description?: string;
     services: string[];
     audiences: string[];
     goals?: string;
-    /** Terms that must never become targets. */
     exclusions: string[];
-    /** What a customer calls this kind of provider when searching. */
     businessTerms: string[];
     profileNotes?: string;
     profileReviewedAt?: string;
+    profileReviewProvenance?: Record<string, unknown>;
     active: boolean;
     createdAt: string;
     updatedAt: string;
@@ -43,192 +38,147 @@ export type SiteProfileInput = Partial<Omit<SiteProfile, 'siteUrl' | 'createdAt'
     siteUrl: string;
 };
 
-/** jsonb comes back parsed; tolerate a string for hand-edited rows. */
-function toArray(value: unknown): string[] {
-    if (Array.isArray(value)) return value.filter((v): v is string => typeof v === 'string');
-    if (typeof value === 'string') {
-        try {
-            const parsed = JSON.parse(value);
-            return Array.isArray(parsed) ? parsed.filter((v) => typeof v === 'string') : [];
-        } catch {
-            return [];
-        }
-    }
-    return [];
-}
+const projection = `SELECT s.*, d.name AS canonical_domain, o.name AS customer,
+    b.summary, b.services, b.audiences, b.goals, b.exclusions, b.business_terms,
+    b.profile_notes, b.reviewed_at::text, b.reviewed_by, b.synced_at::text, b.reviewed_at_original, b.review_provenance,
+    COALESCE((SELECT array_agg(c.domain ORDER BY c.domain) FROM seo.competitor c
+        WHERE c.site_id=s.id AND c.active), '{}') AS competitors,
+    COALESCE((SELECT array_agg(k.query ORDER BY k.query) FROM seo.keyword k
+        WHERE k.site_id=s.id AND k.is_target), '{}') AS tracked_queries,
+    COALESCE((SELECT array_agg(k.query ORDER BY k.query) FROM seo.keyword k
+        WHERE k.site_id=s.id AND k.is_monitored), '{}') AS monitored_queries
+    FROM seo.site s
+    JOIN core.domains d ON d.id=s.domain_id
+    JOIN core.organisations o ON o.id=d.organisation_id
+    LEFT JOIN seo.business_profile b ON b.site_id=s.id`;
+const identity = `(s.gsc_property=$1 OR (s.gsc_property IS NULL AND 'sc-domain:' || d.name=$1))`;
 
-function rowToProfile(row: Record<string, any>): SiteProfile {
+function rowToProfile(r: Record<string, any>): SiteProfile {
+    // A later date-only native review must not inherit an older imported instant.
+    const originalStillCurrent = r.reviewed_at_original?.slice(0, 10) === r.reviewed_at
+        && r.review_provenance?.reviewedBy === r.reviewed_by;
     return {
-        siteUrl: row.site_url,
-        customer: row.customer ?? undefined,
-        domain: row.domain,
-        ga4PropertyId: row.ga4_property_id ?? undefined,
-        country: row.country,
-        language: row.language,
-        device: row.device === 'desktop' ? 'desktop' : 'mobile',
-        primaryLocation: row.primary_location ?? undefined,
-        serviceAreas: toArray(row.service_areas),
-        brandTerms: toArray(row.brand_terms),
-        competitors: toArray(row.competitors),
-        trackedQueries: toArray(row.tracked_queries),
-        notes: row.notes ?? undefined,
-        description: row.description ?? undefined,
-        services: toArray(row.services),
-        audiences: toArray(row.audiences),
-        goals: row.goals ?? undefined,
-        exclusions: toArray(row.exclusions),
-        businessTerms: toArray(row.business_terms),
-        profileNotes: row.profile_notes ?? undefined,
-        profileReviewedAt: row.profile_reviewed_at
-            ? (row.profile_reviewed_at instanceof Date
-                ? row.profile_reviewed_at.toISOString()
-                : String(row.profile_reviewed_at))
-            : undefined,
-        active: !!row.active,
-        createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
-        updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+        siteUrl: r.gsc_property ?? `sc-domain:${r.canonical_domain}`,
+        customer: r.customer, domain: r.canonical_domain, ga4PropertyId: r.ga4_property ?? undefined,
+        country: r.country ?? '', language: r.language ?? '', device: r.device ?? undefined,
+        primaryLocation: r.primary_location ?? undefined, serviceAreas: r.service_areas,
+        brandTerms: r.brand_terms, competitors: r.competitors, trackedQueries: r.tracked_queries,
+        measurementMode: r.measurement_mode ?? 'full', monitoredQueries: r.monitored_queries ?? [],
+        notes: r.notes ?? undefined, description: r.summary ?? undefined,
+        services: r.services ?? [], audiences: r.audiences ?? [], goals: r.goals ?? undefined,
+        exclusions: r.exclusions ?? [], businessTerms: r.business_terms ?? [],
+        profileNotes: r.profile_notes ?? undefined,
+        profileReviewedAt: (originalStillCurrent ? r.reviewed_at_original : r.reviewed_at) ?? undefined,
+        profileReviewProvenance: (originalStillCurrent ? r.review_provenance : undefined) ?? (r.reviewed_at ? {
+            source: 'central-business-profile', reviewedBy: r.reviewed_by ?? null,
+            syncedAt: r.synced_at ?? null, precision: 'date',
+        } : undefined),
+        active: r.status === 'active',
+        createdAt: new Date(r.created_at).toISOString(), updatedAt: new Date(r.updated_at).toISOString(),
     };
 }
 
-/** Fetch one profile, or undefined. */
 export async function getProfile(siteUrl: string): Promise<SiteProfile | undefined> {
-    const row = await queryOne('SELECT * FROM site_profile WHERE site_url = $1', [siteUrl]);
-    return row ? rowToProfile(row) : undefined;
+    const rows = await centralQuery(`${projection} WHERE ${identity}`, [siteUrl]);
+    if (rows.length > 1) throw new Error(`Ambiguous central site mapping for ${siteUrl}`);
+    return rows[0] ? rowToProfile(rows[0]) : undefined;
 }
 
-/** All profiles, active first then alphabetical. */
 export async function listProfiles(includeInactive = false): Promise<SiteProfile[]> {
-    const rows = includeInactive
-        ? await query('SELECT * FROM site_profile ORDER BY active DESC, customer, site_url')
-        : await query('SELECT * FROM site_profile WHERE active ORDER BY customer, site_url');
-    return rows.map(rowToProfile);
+    return (await centralQuery(`${projection} ${includeInactive ? '' : "WHERE s.status='active'"}
+        ORDER BY (s.status='active') DESC, o.name, d.name`)).map(rowToProfile);
 }
 
-/** `undefined` means "leave alone"; an empty array is an explicit clear. */
-function provided(value: string[] | undefined): string | null {
-    return value === undefined ? null : JSON.stringify(value);
-}
-
-/**
- * Create or update a profile. Only provided fields are changed, so this is safe
- * to call repeatedly (e.g. from discovery) without clobbering manual edits.
- *
- * Preservation is done by Postgres (`COALESCE(EXCLUDED.x, site_profile.x)`) and
- * NOT by reading the row into JS and merging. That distinction is load-bearing.
- *
- * On 2026-08-15 a discovery run emptied a client's confirmed profile - services,
- * audiences, goals, primary location, tracked queries - on a row that was present
- * throughout (`created_at` survived, so it was updated in place). The merge logic
- * was correct. What failed was upstream of it: the read came back empty, every
- * `?? existing?.x` fell through to its default, and the UPDATE faithfully wrote
- * those defaults over real data.
- *
- * A read that silently returns nothing is indistinguishable from a genuinely
- * empty row once the merge happens in application code. Doing it in SQL removes
- * the failure mode: an unsupplied value keeps whatever is stored, because the
- * database supplies it and never had to be read.
- *
- * Omitting a key (or passing undefined) keeps the stored value; passing `[]` or
- * `''` clears it - the same semantics as before, since `??` already treated null
- * and undefined as "keep".
- */
+/** Explicit user edits only. Omitted/undefined/null retains facts; [] and '' clear. */
 export async function upsertProfile(input: SiteProfileInput): Promise<SiteProfile> {
-    const values = [
-        input.siteUrl,
-        input.customer ?? null,
-        input.domain ?? toDomain(input.siteUrl),
-        input.ga4PropertyId ?? null,
-        input.country ?? null,
-        input.language ?? null,
-        input.device ?? null,
-        input.primaryLocation ?? null,
-        provided(input.serviceAreas),
-        provided(input.brandTerms),
-        provided(input.competitors),
-        provided(input.trackedQueries),
-        input.notes ?? null,
-        input.active ?? null,
-        input.description ?? null,
-        provided(input.services),
-        provided(input.audiences),
-        input.goals ?? null,
-        provided(input.exclusions),
-        provided(input.businessTerms),
-        input.profileNotes ?? null,
-        input.profileReviewedAt ?? null,
-    ];
-
-    await query(
-        `INSERT INTO site_profile (
-            site_url, customer, domain, ga4_property_id, country, language, device,
-            primary_location, service_areas, brand_terms, competitors, tracked_queries,
-            notes, active, description, services, audiences, goals, exclusions,
-            business_terms, profile_notes, profile_reviewed_at, updated_at
-         ) VALUES (
-            $1, $2, $3, $4,
-            COALESCE($5, 'au'), COALESCE($6, 'en'), COALESCE($7, 'mobile'), $8,
-            COALESCE($9::jsonb,  '[]'::jsonb), COALESCE($10::jsonb, '[]'::jsonb),
-            COALESCE($11::jsonb, '[]'::jsonb), COALESCE($12::jsonb, '[]'::jsonb),
-            $13, COALESCE($14, TRUE), $15,
-            COALESCE($16::jsonb, '[]'::jsonb), COALESCE($17::jsonb, '[]'::jsonb), $18,
-            COALESCE($19::jsonb, '[]'::jsonb), COALESCE($20::jsonb, '[]'::jsonb),
-            $21, $22::timestamptz, now()
-         )
-         ON CONFLICT (site_url) DO UPDATE SET
-            customer            = COALESCE(EXCLUDED.customer,            site_profile.customer),
-            domain              = COALESCE(EXCLUDED.domain,              site_profile.domain),
-            ga4_property_id     = COALESCE(EXCLUDED.ga4_property_id,     site_profile.ga4_property_id),
-            country             = COALESCE($5,                           site_profile.country),
-            language            = COALESCE($6,                           site_profile.language),
-            device              = COALESCE($7,                           site_profile.device),
-            primary_location    = COALESCE(EXCLUDED.primary_location,    site_profile.primary_location),
-            service_areas       = COALESCE($9::jsonb,                    site_profile.service_areas),
-            brand_terms         = COALESCE($10::jsonb,                   site_profile.brand_terms),
-            competitors         = COALESCE($11::jsonb,                   site_profile.competitors),
-            tracked_queries     = COALESCE($12::jsonb,                   site_profile.tracked_queries),
-            notes               = COALESCE(EXCLUDED.notes,               site_profile.notes),
-            active              = COALESCE($14,                          site_profile.active),
-            description         = COALESCE(EXCLUDED.description,         site_profile.description),
-            services            = COALESCE($16::jsonb,                   site_profile.services),
-            audiences           = COALESCE($17::jsonb,                   site_profile.audiences),
-            goals               = COALESCE(EXCLUDED.goals,               site_profile.goals),
-            exclusions          = COALESCE($19::jsonb,                   site_profile.exclusions),
-            business_terms      = COALESCE($20::jsonb,                   site_profile.business_terms),
-            profile_notes       = COALESCE(EXCLUDED.profile_notes,       site_profile.profile_notes),
-            profile_reviewed_at = COALESCE(EXCLUDED.profile_reviewed_at, site_profile.profile_reviewed_at),
-            updated_at          = now()`,
-        values
-    );
-
+    if (input.measurementMode !== undefined || input.monitoredQueries !== undefined) {
+        throw new Error('Programme scope and monitoredQueries are read-only here: use explicit programme configuration and brand-monitor decisions; never infer an SEO programme from profile edits.');
+    }
+    if (input.trackedQueries !== undefined) {
+        throw new Error('trackedQueries is read-only: use canonical keyword decisions; legacy terms cannot become operational targets through profile editing.');
+    }
+    if (input.profileReviewProvenance !== undefined) {
+        throw new Error('Review provenance is assigned by the explicit editing surface, not caller-supplied.');
+    }
+    await centralWrite(async (client) => {
+        const result = await client.query(`${projection} WHERE ${identity} FOR UPDATE OF s`, [input.siteUrl]);
+        if (result.rows.length !== 1) throw new Error(`No unique central site mapping for ${input.siteUrl}. Onboard the canonical organisation, domain and site first; no identity or archetype is invented.`);
+        const row = result.rows[0];
+        if ((input.customer !== undefined && input.customer !== row.customer) ||
+            (input.domain !== undefined && input.domain !== row.canonical_domain)) {
+            throw new Error('Customer/domain identity changes require canonical onboarding, not profile editing.');
+        }
+        // Row lock serialises profile edits. Build only supplied assignments, so no
+        // read/merge/default sequence can overwrite omitted or explicitly empty facts.
+        const siteFields: Record<string, string> = {
+            ga4PropertyId: 'ga4_property', country: 'country', language: 'language', device: 'device',
+            primaryLocation: 'primary_location', serviceAreas: 'service_areas', brandTerms: 'brand_terms', notes: 'notes',
+        };
+        const businessFields: Record<string, string> = {
+            description: 'summary', services: 'services', audiences: 'audiences', goals: 'goals',
+            exclusions: 'exclusions', businessTerms: 'business_terms', profileNotes: 'profile_notes',
+        };
+        const update = async (table: string, fields: Record<string, string>, key: string) => {
+            const values: unknown[] = [row.id];
+            const sets: string[] = [];
+            for (const [name, column] of Object.entries(fields)) {
+                const value = input[name as keyof SiteProfileInput];
+                if (value === undefined || value === null) continue;
+                values.push(value);
+                sets.push(`${column}=$${values.length}`);
+            }
+            if (sets.length) await client.query(`UPDATE seo.${table} SET ${sets.join(',')} WHERE ${key}=$1`, values);
+        };
+        await update('site', siteFields, 'id');
+        if (input.active != null) {
+            // Do not revive archived sites by accident; this API cannot archive/delete.
+            if (row.status === 'archived') throw new Error('Archived sites require explicit canonical lifecycle management.');
+            await client.query('UPDATE seo.site SET status=$2 WHERE id=$1', [row.id, input.active ? 'active' : 'paused']);
+        }
+        const hasBusinessEdit = Object.keys(businessFields).some(k => input[k as keyof SiteProfileInput] != null)
+            || input.profileReviewedAt != null;
+        if (hasBusinessEdit) {
+            await client.query('INSERT INTO seo.business_profile(site_id) VALUES($1) ON CONFLICT DO NOTHING', [row.id]);
+            await update('business_profile', businessFields, 'site_id');
+        }
+        if (input.profileReviewedAt != null) {
+            if (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(input.profileReviewedAt)) {
+                throw new Error('profileReviewedAt requires an evidenced ISO date or timestamp with timezone.');
+            }
+            await client.query(`UPDATE seo.business_profile SET reviewed_at=$2::text::date,
+                reviewed_at_original=$2::text, reviewed_by='mcp-explicit-profile-edit',
+                review_provenance=$3::jsonb WHERE site_id=$1`,
+                [row.id, input.profileReviewedAt, JSON.stringify({ source: 'mcp-explicit-profile-edit', reviewedBy: 'mcp-explicit-profile-edit', originalReviewedAt: input.profileReviewedAt })]);
+        }
+        if (input.competitors != null) {
+            if (input.competitors.some(d => !/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(d))) {
+                throw new Error('Competitors must be canonical lowercase domains, not URLs.');
+            }
+            await client.query('UPDATE seo.competitor SET active=false WHERE site_id=$1', [row.id]);
+            for (const domain of new Set(input.competitors)) {
+                await client.query(`INSERT INTO seo.competitor(site_id,domain,discovered_via,active)
+                    VALUES($1,$2,'manual',true) ON CONFLICT(site_id,domain) DO UPDATE SET active=true`, [row.id, domain]);
+            }
+        }
+        await client.query('UPDATE seo.site SET updated_at=now() WHERE id=$1', [row.id]);
+    });
     return (await getProfile(input.siteUrl))!;
 }
 
-/** Remove a profile entirely. Collected history is left intact. */
-export async function deleteProfile(siteUrl: string): Promise<boolean> {
-    const rows = await query('DELETE FROM site_profile WHERE site_url = $1 RETURNING site_url', [siteUrl]);
-    return rows.length > 0;
+export async function deleteProfile(_siteUrl: string): Promise<boolean> {
+    throw new Error('Central profiles share canonical site identity and measurement history: deletion is disabled. Use canonical pause/archive lifecycle management instead.');
 }
 
-/**
- * Resolve the SERP settings for a site, applying per-site profile values and
- * letting an explicit per-call override win.
- */
 export async function resolveSerpSettings(
     siteUrl: string,
     overrides: { location?: string; country?: string; language?: string; device?: 'mobile' | 'desktop' } = {}
-): Promise<{
-    location?: string;
-    country: string;
-    language: string;
-    device: 'mobile' | 'desktop';
-    profileFound: boolean;
-}> {
-    const profile = await getProfile(siteUrl).catch(() => undefined);
-    return {
-        location: overrides.location ?? profile?.primaryLocation,
-        country: overrides.country ?? profile?.country ?? 'au',
-        language: overrides.language ?? profile?.language ?? 'en',
-        device: overrides.device ?? profile?.device ?? 'mobile',
-        profileFound: !!profile,
-    };
+): Promise<{ location?: string; country: string; language: string; device: 'mobile' | 'desktop'; profileFound: boolean }> {
+    const profile = await getProfile(siteUrl); // Store failures must propagate, never become defaults.
+    const country = overrides.country ?? profile?.country;
+    const language = overrides.language ?? profile?.language;
+    const device = overrides.device ?? profile?.device;
+    if (!country || !language || !device) {
+        throw new Error(`Explicit country, language and device are required for ${siteUrl}; configure the central profile or provide per-call settings.`);
+    }
+    return { location: overrides.location ?? profile?.primaryLocation, country, language, device, profileFound: !!profile };
 }

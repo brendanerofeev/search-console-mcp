@@ -58,7 +58,7 @@ Multi-engine queries (`engine: "all"`) run concurrently using `Promise.allSettle
 ---
 
 ### 3. Fallback Router Layer (`src/legacy/fallback-router.ts`)
-To ensure **100% backward compatibility** for all ~96 legacy tool names (`bing_sites_list`, `seo_quick_wins`, `sitemaps_get`, `bing_index_now`, etc.), the Fallback Router intercepts legacy invocations and delegates them directly to the corresponding Fluent handler.
+To keep legacy tool names working (the router holds **64** deprecated aliases, of which `bing_sites_list`, `seo_quick_wins`, `sitemaps_get` and `bing_index_now` are examples), the Fallback Router intercepts legacy invocations and delegates them directly to the corresponding Fluent handler. Ten further names that were once listed as aliases are registered tools of the same name and never reach the router.
 
 [Read full Backward Compatibility Documentation →](/concepts/backward-compatibility)
 

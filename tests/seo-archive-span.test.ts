@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../src/store/db.js', () => ({ query: vi.fn() }));
+vi.mock('../src/store/central.js', () => ({ centralQuery: vi.fn() }));
 
-import { query } from '../src/store/db.js';
+import { centralQuery as query } from '../src/store/central.js';
 import { archiveSpan } from '../src/seo/candidates.js';
 
 const mockedQuery = vi.mocked(query);

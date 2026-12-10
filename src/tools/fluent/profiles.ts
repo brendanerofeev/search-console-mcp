@@ -2,8 +2,8 @@ import { getProfile, listProfiles, upsertProfile, deleteProfile } from '../../st
 import { discoverProfiles } from '../../store/discover.js';
 
 /**
- * site_profile: read/write the per-customer settings that everything
- * location-, brand-, and competitor-sensitive resolves from.
+ * site_profile edits existing canonical sites only. Discovery is read-only;
+ * identity onboarding and target decisions are separate explicit operations.
  */
 export async function siteProfileHandler(args: {
     action?: 'list' | 'get' | 'set' | 'delete' | 'discover';
@@ -33,7 +33,7 @@ export async function siteProfileHandler(args: {
         case 'get': {
             if (!args.siteUrl) throw new Error("siteUrl is required for action 'get'.");
             const profile = await getProfile(args.siteUrl);
-            payload = profile ?? { error: `No profile for ${args.siteUrl}. Use action 'set' to create one.` };
+            payload = profile ?? { error: `No canonical site mapping for ${args.siteUrl}. Onboard the organisation, domain and SEO site before using action 'set'; no identity or archetype is invented.` };
             break;
         }
 
@@ -55,9 +55,9 @@ export async function siteProfileHandler(args: {
             payload = {
                 discovered: discovered.length,
                 created: discovered.filter((d) => d.created).length,
-                // Rank tracking is meaningless without a market for local
-                // businesses, so surface the ones still missing a location.
-                needLocation: discovered.filter((d) => !d.hasLocation).map((d) => d.siteUrl),
+                unmapped: discovered.filter((d) => d.mappingStatus === 'unmapped').map((d) => d.siteUrl),
+                onboarding: 'Read-only inventory. Create canonical organisation/domain/site mappings explicitly; no inferred customer, GA4 link or archetype is written.',
+                needLocation: discovered.filter((d) => d.mappingStatus === 'mapped' && !d.hasLocation).map((d) => d.siteUrl),
                 sites: discovered,
             };
             break;

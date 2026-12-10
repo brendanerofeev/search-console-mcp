@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { mockSearchConsoleClient } from './mocks';
 import { listSites, addSite, deleteSite, getSite } from '../src/google/tools/sites';
 import { listSitemaps, submitSitemap, deleteSitemap, getSitemap } from '../src/google/tools/sitemaps';
@@ -406,40 +409,88 @@ describe('Inspection Tools', () => {
     beforeEach(() => {
         vi.clearAllMocks();
     });
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+    });
+
+    /**
+     * URL Inspection requires caller-supplied requestId and context, so every call
+     * crosses the shared admission boundary before Google is contacted. These cases are
+     * about the request body, not the quota policy, so the native reserve/finish RPC is
+     * stubbed at its HTTP edge — the same way tests/inspection-admission.test.ts does —
+     * and the real admission path still runs. Legacy DSNs are poisoned to prove it.
+     */
+    const admission = () => ({
+        requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        context: { kind: 'global-research' as const, purpose: 'synthetic inspection' }
+    });
+    function stubAdmissionTransport() {
+        vi.stubEnv('TTS_DATA_API_URL', 'http://native.synthetic/seo');
+        vi.stubEnv('TTS_DATA_API_TOKEN', 'synthetic-only');
+        vi.stubEnv('SEO_DATABASE_URL', 'postgres://poison:poison@127.0.0.1:1/never');
+        vi.stubEnv('DATABASE_URL', 'postgres://poison:poison@127.0.0.1:1/never');
+        vi.stubEnv('SEO_INSPECTION_RECOVERY_DIR', mkdtempSync(join(tmpdir(), 'seo-tools-admission-')));
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (input: string, init: RequestInit) => {
+                const body = JSON.parse(init.body as string);
+                const payload = String(input).includes('/reserve_')
+                    ? { admitted: true, reason: 'admitted', request_id: body.p_request_id, attempted_at: '2026-12-10T00:00:00Z' }
+                    : { finished: true, reason: 'finished', request_id: body.p_request_id, outcome: body.p_outcome, finished_at: '2026-12-10T00:00:01Z' };
+                return new Response(JSON.stringify(payload), {
+                    status: 200,
+                    headers: { 'Preference-Applied': 'tx=commit' }
+                });
+            })
+        );
+    }
 
     it('should inspect url', async () => {
+        stubAdmissionTransport();
         const mockResponse = { inspectionResult: { indexStatusResult: { status: 'VERDICT_PASS' } } };
         mockSearchConsoleClient.urlInspection.index.inspect.mockResolvedValue({
             data: mockResponse
         });
 
-        const result = await inspectUrl('https://example.com', 'https://example.com/page');
+        const result = await inspectUrl('https://example.com', 'https://example.com/page', 'en-US', undefined, admission());
 
         expect(result).toEqual(mockResponse);
-        expect(mockSearchConsoleClient.urlInspection.index.inspect).toHaveBeenCalledWith({
-            requestBody: {
-                inspectionUrl: 'https://example.com/page',
-                siteUrl: 'https://example.com',
-                languageCode: 'en-US'
-            }
-        });
+        // The admission boundary never lets the client retry a paid/quota-bound call;
+        // that second argument is asserted in tests/inspection-admission.test.ts.
+        expect(mockSearchConsoleClient.urlInspection.index.inspect).toHaveBeenCalledWith(
+            {
+                requestBody: {
+                    inspectionUrl: 'https://example.com/page',
+                    siteUrl: 'https://example.com',
+                    languageCode: 'en-US'
+                }
+            },
+            { retry: false }
+        );
     });
 
     it('should inspect url with custom language code', async () => {
+        stubAdmissionTransport();
         const mockResponse = { inspectionResult: { indexStatusResult: { status: 'VERDICT_PASS' } } };
         mockSearchConsoleClient.urlInspection.index.inspect.mockResolvedValue({
             data: mockResponse
         });
 
-        const result = await inspectUrl('https://example.com', 'https://example.com/page', 'de-DE');
+        const result = await inspectUrl('https://example.com', 'https://example.com/page', 'de-DE', undefined, admission());
 
         expect(result).toEqual(mockResponse);
-        expect(mockSearchConsoleClient.urlInspection.index.inspect).toHaveBeenCalledWith({
-            requestBody: {
-                inspectionUrl: 'https://example.com/page',
-                siteUrl: 'https://example.com',
-                languageCode: 'de-DE'
-            }
-        });
+        // The admission boundary never lets the client retry a paid/quota-bound call;
+        // that second argument is asserted in tests/inspection-admission.test.ts.
+        expect(mockSearchConsoleClient.urlInspection.index.inspect).toHaveBeenCalledWith(
+            {
+                requestBody: {
+                    inspectionUrl: 'https://example.com/page',
+                    siteUrl: 'https://example.com',
+                    languageCode: 'de-DE'
+                }
+            },
+            { retry: false }
+        );
     });
 });

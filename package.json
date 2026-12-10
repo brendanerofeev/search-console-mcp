@@ -14,7 +14,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc && node scripts/copy-static.mjs",
+    "build": "tsc",
     "setup": "pnpm build && node dist/setup.js",
     "test": "vitest run --exclude 'tests/e2e/**'",
     "test:e2e": "pnpm build && vitest run tests/e2e",
@@ -30,10 +30,7 @@
     "pack:mcpb": "pnpm build && mcpb pack . search-console-mcp.mcpb",
     "deploy:registry": "mcp-publisher publish",
     "prepublishOnly": "npm run build",
-    "dev": "tsx watch src/index.ts serve --port=4114",
-    "dev:db": "docker compose -f docker-compose.dev.yml up -d",
-    "dev:db:stop": "docker compose -f docker-compose.dev.yml down",
-    "dev:sync": "tsx src/index.ts run sync_run"
+    "dev": "tsx watch src/index.ts serve --port=4114"
   },
   "keywords": [
     "mcp",

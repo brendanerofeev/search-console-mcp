@@ -9,8 +9,8 @@ vi.mock('../src/store/profiles.js', () => ({
     }),
 }));
 
-vi.mock('../src/store/db.js', () => ({
-    query: vi.fn().mockResolvedValue([{ total: '0', indexed: '0', discovered: '0', crawled: '0' }]),
+vi.mock('../src/seo/index-coverage.js', () => ({
+    readCentralIndexCoverage: vi.fn().mockResolvedValue({ inspected: 0, indexed: 0, notIndexed: 0, unknownInspectionStatus: 0, staleInspections: 0, notYetInspected: 0 }),
 }));
 
 import { auditSite } from '../src/seo/audit.js';

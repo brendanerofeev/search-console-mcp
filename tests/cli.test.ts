@@ -143,11 +143,21 @@ describe('CLI runner', () => {
     expect(log).toHaveBeenCalled();
   });
 
-  it('returns 1 when tool is unknown', async () => {
-    const exitCode = await runCli(['node', 'bin', 'run', 'unknown_tool']);
-    expect(exitCode).toBe(1);
-    expect(error).toHaveBeenCalledWith(expect.stringContaining('Unknown tool: unknown_tool'));
-  });
+  // Raised deliberately: an unknown tool is the one CLI path that reaches the dynamic
+  // `import('../legacy/fallback-router.js')`, and under a full 115-file run module
+  // transformation makes that import slow enough to miss vitest's 5s default. It was
+  // observed timing out in 2 of ~5 full-suite runs while passing 19/19 in isolation, i.e.
+  // a load-sensitive timeout and not a wrong result. Only this test is relaxed; the file's
+  // default and the assertion are unchanged.
+  it(
+    'returns 1 when tool is unknown',
+    async () => {
+      const exitCode = await runCli(['node', 'bin', 'run', 'unknown_tool']);
+      expect(exitCode).toBe(1);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('Unknown tool: unknown_tool'));
+    },
+    30_000
+  );
 
   it('returns 1 when argument validation fails', async () => {
     toolsRegistry.set('valid_tool', {

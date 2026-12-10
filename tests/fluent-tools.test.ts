@@ -204,8 +204,9 @@ describe("Fluent Tools 100% Coverage Suite", () => {
   });
 
   it("inspection.ts: single url, batch urls, cwvOnly, strategy", async () => {
-    await inspectionInspectHandler({ siteUrl: "https://example.com/", urls: ["https://example.com/p1"] });
-    await inspectionInspectHandler({ siteUrl: "https://example.com/", urls: ["https://example.com/p1", "https://example.com/p2"] });
+    const admission = {operationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', context: {purpose: 'synthetic wrapper routing'}};
+    await inspectionInspectHandler({ siteUrl: "https://example.com/", urls: ["https://example.com/p1"], ...admission });
+    await inspectionInspectHandler({ siteUrl: "https://example.com/", urls: ["https://example.com/p1", "https://example.com/p2"], ...admission });
 
     await pagespeedAnalyzeHandler({ url: "https://example.com/", cwvOnly: true });
     await pagespeedAnalyzeHandler({ url: "https://example.com/", strategy: "desktop" });
@@ -259,7 +260,9 @@ describe("Fluent Tools 100% Coverage Suite", () => {
     await getStartedHandlerWrapper();
   });
 
-  it("legacy fallback execution for all 96 legacy tool names", async () => {
+  // The count is read from the live map below, never hardcoded: this test used to
+  // claim "all 96" while the map held 75, the same wrong claim the README carried.
+  it("executes every legacy alias currently in the fallback map", async () => {
     const mockArgs = {
       siteUrl: "https://example.com/",
       url: "https://example.com/p1",
@@ -277,6 +280,11 @@ describe("Fluent Tools 100% Coverage Suite", () => {
     expect(keys.length).toBeGreaterThan(50);
 
     for (const toolName of keys) {
+      if (toolName === 'inspection_inspect' || toolName === 'inspection_batch') {
+        // Legacy router has no identity contract; never allocate one on its behalf.
+        await expect(executeLegacyFallback(toolName, mockArgs)).rejects.toThrow('operationId');
+        continue;
+      }
       const res = await executeLegacyFallback(toolName, mockArgs);
       expect(res).toBeDefined();
     }

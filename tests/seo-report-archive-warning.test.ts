@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../src/store/db.js', () => ({ query: vi.fn().mockResolvedValue([]) }));
+vi.mock('../src/store/central.js', () => ({ centralQuery: vi.fn().mockResolvedValue([]) }));
 
 vi.mock('../src/store/profiles.js', () => ({
     getProfile: vi.fn().mockResolvedValue({
@@ -52,7 +52,7 @@ describe('keyword report archive honesty', () => {
 
         const report = await buildKeywordReport({ siteUrl: 'sc-domain:thetechyside.com.au', days: 5 });
 
-        expect(report.notes.some((n) => n.includes('3 day'))).toBe(true);
+        expect(report.notes.some((n) => n.includes('3 date'))).toBe(true);
     });
 
     it('stays quiet when the archive covers the requested window', async () => {

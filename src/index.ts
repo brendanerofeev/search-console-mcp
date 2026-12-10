@@ -83,6 +83,8 @@ import * as auditFluent from "./tools/fluent/audit.js";
 import * as backfillFluent from "./tools/fluent/backfill.js";
 import * as backlinksFluent from "./tools/fluent/backlinks.js";
 import * as volumeFluent from "./tools/fluent/volume.js";
+import { providerReceiptHandler } from "./tools/fluent/provider-receipts.js";
+import { keywordMonitorHandler } from "./seo/monitoring.js";
 import { executeLegacyFallback, legacyFallbackMap, shouldUseLegacyFallback } from "./legacy/fallback-router.js";
 import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 
@@ -331,11 +333,16 @@ export function createMcpServer(): McpServer {
   // 4. URL Inspection & PageSpeed
   registerTool(
     "inspection_inspect",
-    "Inspect indexing, canonical, and crawl status for single or batch URLs on Google or Bing.",
+    "Inspect indexing/canonical/crawl evidence. Google requires explicit stable request identity and intent context, reserves shared canonical quota before dispatch and never replays uncertainty as a new request. Bing remains a stateless read.",
     {
       siteUrl: z.string().describe("The site property URL"),
-      urls: z.array(z.string()).describe("List of URLs to inspect"),
-      engine: z.enum(["google", "bing", "all"]).optional().describe("Target search engine (default: all)")
+      urls: z.array(z.string()).min(1).describe("Exact URLs to inspect"),
+      engine: z.enum(["google", "bing", "all"]).optional().describe("Target search engine (default: all)"),
+      requestId: z.string().uuid().optional().describe("Stable caller-known UUID for one Google inspection"),
+      operationId: z.string().uuid().optional().describe("Stable root UUID for the complete batch manifest"),
+      requestIds: z.array(z.string().uuid()).optional().describe("Alternatively, stable UUIDs aligned exactly to urls"),
+      context: z.record(z.string(), z.unknown()).optional().describe("Explicit immutable Google inspection intent metadata, not a claim of human approval"),
+      siteId: z.string().uuid().nullable().optional().describe("Known canonical site ID, or null for unmapped property evidence; never guessed")
     },
     inspectionFluent.inspectionInspectHandler
   );
@@ -359,7 +366,7 @@ export function createMcpServer(): McpServer {
     "site_profile",
     "Manage per-customer site profiles (location, service areas, brand terms, competitors, tracked queries). SERP and rank tools resolve their settings from here, so each customer's site is measured in its own market.",
     {
-      action: z.enum(["list", "get", "set", "delete", "discover"]).optional().describe("Operation (default: list). 'discover' creates/refreshes a profile for every Search Console property and links its GA4 property."),
+      action: z.enum(["list", "get", "set", "delete", "discover"]).optional().describe("Operation (default: list). 'discover' inventories mapped and unmapped Search Console properties without creating canonical customer/site records. 'set' updates an existing mapped central profile."),
       siteUrl: z.string().optional().describe("The site property URL, e.g. sc-domain:example.com"),
       customer: z.string().optional().describe("Customer/business name"),
       ga4PropertyId: z.string().optional().describe("Linked GA4 property ID"),
@@ -370,7 +377,7 @@ export function createMcpServer(): McpServer {
       serviceAreas: z.array(z.string()).optional().describe("Additional locations to track rank from"),
       brandTerms: z.array(z.string()).optional().describe("Brand terms, for brand vs non-brand splits"),
       competitors: z.array(z.string()).optional().describe("Known competitor domains"),
-      trackedQueries: z.array(z.string()).optional().describe("Queries to track rank for"),
+      trackedQueries: z.array(z.string()).optional().describe("Read-only projection of canonical operational target keywords. Profile mutations are rejected; use keyword_decide for target changes."),
       notes: z.string().optional().describe("Free-form notes"),
       active: z.boolean().optional().describe("Whether the site is actively tracked"),
       includeInactive: z.boolean().optional().describe("Include inactive sites when listing")
@@ -429,7 +436,7 @@ export function createMcpServer(): McpServer {
   // is cached rather than re-fetched.
   registerTool(
     "sync_run",
-    "Collect data into the local store (rank history, sitemap URLs, index status, SERP positions). This is what the scheduled daily job runs.",
+    "RETIRED compatibility entrypoint; always rejects before provider or storage access. Use the single site-measurement collector, not an MCP sync job.",
     {
       siteUrl: z.string().optional().describe("Restrict to one property (default: all active profiles)"),
       tasks: z.array(z.enum(["rank", "sitemap", "index", "serp"])).optional().describe("Which syncs to run (default: all)"),
@@ -441,7 +448,7 @@ export function createMcpServer(): McpServer {
 
   registerTool(
     "index_coverage",
-    "Indexed vs not indexed across a site, answered from the local cache without spending URL Inspection quota. Optionally lists the problem URLs.",
+    "Canonical URL discovery and inspection evidence without spending quota. Separates fresh measured defects from stale inspections, unknown membership and historical inventory; not whole-site indexing certification.",
     {
       siteUrl: z.string().describe("The site property URL"),
       state: z.string().optional().describe("Filter to a coverage state, e.g. 'Discovered - currently not indexed'"),
@@ -493,7 +500,7 @@ export function createMcpServer(): McpServer {
   // Nightly job only (ClickUp 14zfmu0z27c); takes no arguments on purpose.
   registerTool(
     "business_profile_sync",
-    "Mirror every active, reviewed business profile into tts-data's seo.business_profile, one-way. Scheduled job use only — not a per-site trigger.",
+    "RETIRED compatibility entrypoint; always rejects. Profiles already live in the canonical store and must never be mirrored back over newer edits.",
     {},
     businessProfileSyncFluent.businessProfileSyncHandler
   );
@@ -501,7 +508,7 @@ export function createMcpServer(): McpServer {
   // 4d. Keyword opportunity mining
   registerTool(
     "keyword_candidates",
-    "Mine the local rank archive for keyword opportunities, classified by the action each implies (striking_distance, low_ctr, cannibalised, rising, falling, deep_potential) with an estimated monthly click upside.",
+    "Read central keyword opportunities without another candidate cache. Successful query marginals measure demand; joint page history supplies ownership evidence or an explicitly labelled fallback. Upside and issue classes are triage assumptions, not proven outcomes or causes.",
     {
       siteUrl: z.string().describe("The site property URL"),
       days: z.number().optional().describe("Window in days (default: 90)"),
@@ -521,52 +528,89 @@ export function createMcpServer(): McpServer {
       days: z.number().optional().describe("Search Console window in days (default: 90)"),
       minImpressions: z.number().optional().describe("Minimum impressions for measured terms (default: 5)"),
       limit: z.number().optional().describe("Max keywords (default: 150)"),
-      persist: z.boolean().optional().describe("Store candidates so decisions can be recorded (default: true)")
+      persist: z.boolean().optional().describe("Deprecated compatibility flag: reports are read-only either way; decisions use keyword_decide")
     },
     reportFluent.keywordReportHandler
   );
 
   registerTool(
+    "keyword_targets",
+    "Read the single canonical operational target list, goals, intended pages, market settings and recorded decision provenance. Stored target flags do not by themselves prove historical human approval.",
+    { siteUrl: z.string().describe("Exact Search Console property identifier") },
+    reportFluent.keywordTargetsHandler
+  );
+
+  registerTool(
+    "keyword_monitor",
+    "Explicit brand visibility selection for an existing brand-monitoring site, separate from SEO targets/goals. Only configured brand evidence may be monitored; no organisation/archetype/programme is invented. Changes future paid brand checks and still needs the user's actual write/spend authority. Stable-id replay never overwrites newer edits.",
+    {
+      operationId: z.string().uuid().describe("Stable caller-known UUID for this exact command, including no-work"),
+      siteUrl: z.string().describe("Exact canonical Search Console property"),
+      keywords: z.array(z.string()).min(1).max(1000).describe("Explicit brand queries"),
+      decision: z.enum(["monitor", "stop"]).describe("Select brand visibility or stop it, without activating SEO targets"),
+      decisionSource: z.string().min(1).describe("Reference to the actual request/approved migration manifest; not invented historical approval"),
+      notes: z.string().optional().describe("Reason for this action")
+    },
+    keywordMonitorHandler
+  );
+
+  registerTool(
     "keyword_decide",
-    "Record which candidates we are shooting for. Targeting a keyword adds it to the operational worklist and to tracked_queries, so the nightly SERP sync starts collecting competitor positions for it.",
+    "Record explicit keyword decisions atomically in the canonical tts-data target list and provenance ledger. Tracking reads this same list; there is no separate tracked_queries copy. Historical imported records are not silently activated.",
     {
       siteUrl: z.string().describe("The site property URL"),
       keywords: z.array(z.string()).describe("Keywords to decide on"),
       decision: z.enum(["targeted", "rejected", "pending"]).describe("The decision"),
       targetPage: z.string().optional().describe("The page that should win this keyword"),
-      targetPosition: z.number().optional().describe("Goal position (default: 5)"),
-      priority: z.number().optional().describe("1 = highest (default: 3)"),
-      notes: z.string().optional().describe("Why")
+      targetPosition: z.number().int().positive().optional().describe("Explicit goal position, required for a new target. Omission preserves an existing active target's goal; never assumes 5."),
+      clearTargetPage: z.boolean().optional().describe("Explicitly clear the owner page; mutually exclusive with targetPage"),
+      priority: z.number().int().min(1).max(5).optional().describe("1 = highest; omitted preserves the recorded priority or leaves it unknown"),
+      notes: z.string().optional().describe("Why"),
+      decisionSource: z.string().optional().describe("Reference to the actual decision, such as conversation, email or task; recorded without inventing historical approval")
     },
     reportFluent.keywordDecideHandler
   );
 
   registerTool(
-    "keyword_volume",
-    "Real Google Ads monthly search volume for a batch of keywords, with competition, top-of-page bids and 12-month seasonality. This is the half of keyword selection Search Console cannot give you: impressions are demand filtered through current visibility, so a term the site has never ranked for is invisible there and a term you rank ~90 for shows a fraction of its real demand. Zero volume and no-data are reported separately and never merged - zero is evidence against a keyword, null is not. DataForSEO bills PER CALL (~$0.09) for up to 1,000 keywords, so always send the whole candidate list at once; a shortlist costs exactly the same as the full set.",
+    "provider_request_receipt",
+    "Read a stored DataForSEO receipt without credentials or dispatch. Preserve the original id when uncertain; a missing receipt is not permission for a fresh id. Raw evidence is private and omitted unless requested.",
     {
-      keywords: z.array(z.string()).describe("Keywords to look up. Batch them - up to 1,000 per call for the same price"),
-      locationName: z.string().optional().describe("Location name, e.g. 'Australia' (default: Australia)"),
-      languageName: z.string().optional().describe("Language name, e.g. 'English' (default: English)")
+      operationId: z.string().uuid().describe("The original caller-known operation UUID"),
+      includeEvidence: z.boolean().optional().describe("Include private original request/envelope and bounded exact response bytes")
+    },
+    providerReceiptHandler
+  );
+
+  registerTool(
+    "keyword_volume",
+    "PAID arbitrary keyword research in an explicit provider market. Preserve null versus measured zero, bid/competition/seasonality evidence and exact provider-reported costs privately in the canonical store. Supply and retain a stable operationId BEFORE dispatch; replay reads the same result without another charge. Never retry uncertainty under a fresh id.",
+    {
+      operationId: z.string().uuid().describe("Caller-known stable UUID, retained for readback/replay; not permission to spend"),
+      keywords: z.array(z.string()).min(1).max(1000).describe("Explicit research terms"),
+      locationName: z.string().min(1).describe("Explicit DataForSEO location name; no guessed market"),
+      languageName: z.string().min(1).describe("Explicit DataForSEO language name, not a language code")
     },
     volumeFluent.keywordVolumeHandler
   );
 
   registerTool(
     "keyword_volume_enrich",
-    "Attach real search volume to the keyword candidates already stored for a site, so keyword_report can rank profile-derived hypotheses against measured Search Console terms instead of guessing which matters more. Only fetches candidates that have no volume yet, so re-running is cheap. Costs ~$0.09 against the prepaid DataForSEO balance when there is anything to fetch, and nothing at all when there is not.",
+    "PAID native volume enrichment of currently derived candidates with unambiguous canonical keyword identities and an explicit provider market. Unmapped terms are reported without charging; arbitrary research uses keyword_volume. Stable-id replay, including no-work, cannot silently select a changed term set or spend again.",
     {
-      siteUrl: z.string().describe("The site property URL"),
-      locationName: z.string().optional().describe("Location name (default: Australia)"),
-      limit: z.number().optional().describe("Max candidates to enrich in one call (default: 1000)")
+      siteUrl: z.string().describe("Exact site property identifier"),
+      operationId: z.string().uuid().describe("Caller-known stable UUID for this exact enrichment intent"),
+      locationName: z.string().min(1).describe("Explicit DataForSEO location name"),
+      languageName: z.string().min(1).describe("Explicit DataForSEO language name"),
+      limit: z.number().int().positive().max(1000).optional().describe("Max candidates to consider (default: 1000)")
     },
     volumeFluent.keywordVolumeEnrichHandler
   );
 
   registerTool(
     "backlink_report",
-    "Off-page link profile for a site next to its recorded competitors: referring domains, backlink count, broken links and a rank score, with a verdict on whether the gap is closable by on-page work. Snapshots into the archive on every call, because one reading of a link profile answers nothing - the question is always whether it is improving. Costs ~$0.024 per target against the prepaid DataForSEO balance.",
+    "PAID observed backlink metrics for the canonical site and explicit competitors, with durable receipts and target-scoped facts. Count differences are triage signals, not proof of ranking causes. Retain operationId for replay/readback; never automatically replace an uncertain id.",
     {
+      operationId: z.string().uuid().describe("Caller-known stable UUID bound to the complete target/options manifest"),
       siteUrl: z.string().describe("The site property URL"),
       competitors: z
         .array(z.string())
@@ -578,8 +622,9 @@ export function createMcpServer(): McpServer {
 
   registerTool(
     "link_gap",
-    "Domains linking to your competitors but not to you - the link-building shortlist. Domains linking to several competitors are the warmest, because they demonstrably link to businesses like this one. An empty result is a finding rather than a failure: it means the niche has no shared link ecosystem, so outreach there is manual graft rather than list extraction. Competitors fall back to the site profile. Costs ~$0.024 per call against the prepaid DataForSEO balance.",
+    "PAID shared competitor referring-domain evidence, excluding the canonical target. An empty measured result is distinct from an unavailable or failed request. Stable operationId binds the complete target/options manifest; replay cannot dispatch a changed request.",
     {
+      operationId: z.string().uuid().describe("Caller-known stable UUID bound to the complete target/options manifest"),
       siteUrl: z.string().describe("The site property URL"),
       competitors: z
         .array(z.string())
@@ -592,8 +637,9 @@ export function createMcpServer(): McpServer {
 
   registerTool(
     "link_prospects",
-    "Domains linking to ANY of your competitors but not to you - the outreach shortlist. Use this rather than link_gap when link_gap returns nothing: link_gap requires a domain to link to EVERY competitor, which in a niche with no shared link ecosystem is a true answer to the wrong question. Ordered by how many competitors a domain links to, because a domain that has linked to three businesses like yours is a warmer prospect than a stronger domain that linked to one. Excludes domains already linking to you. Costs roughly $0.02 per competitor scanned.",
+    "PAID union of competitor referring domains excluding the site's known referring domains. Records the complete manifest before any child dispatch and preserves each receipt; replay cannot add competitors or retry uncertainty under new ids. Prospect ordering is a heuristic, not a promised SEO outcome.",
     {
+      operationId: z.string().uuid().describe("Caller-known stable UUID bound to the complete target/options manifest"),
       siteUrl: z.string().describe("The site property URL"),
       competitors: z
         .array(z.string())
@@ -621,7 +667,7 @@ export function createMcpServer(): McpServer {
 
   registerTool(
     "rank_backfill",
-    "Recover a property's full available Search Console history into the local archive. The nightly sync only pulls a short rolling window, so anything before collection started was never archived - and Google's window slides, so it expires. Chunked by month, resumable, idempotent.",
+    "RETIRED compatibility entrypoint; always rejects before Google or database access. Use site-measurement historical collection for the single canonical archive.",
     {
       siteUrl: z.string().describe("The site property URL"),
       chunkDays: z.number().optional().describe("Days per request window (default: 30)"),
@@ -789,7 +835,13 @@ async function main() {
   }
 
   if (isCliRun()) {
-    process.exitCode = await runCli();
+    try {
+      process.exitCode = await runCli();
+    } finally {
+      const { closeCentralPool } = await import("./store/central.js");
+      const { closeCentralWriter } = await import("./store/central-writer.js");
+      await Promise.all([closeCentralPool(), closeCentralWriter()]);
+    }
     return;
   }
 
@@ -907,28 +959,31 @@ async function main() {
     if (!process.env.MCP_AUTH_TOKEN) {
       console.error("WARNING: serving HTTP without MCP_AUTH_TOKEN — endpoint is unauthenticated.");
     }
-    // Apply the schema before serving. ensureSchema() is lazy - it fires on the
-    // first query() - so a long-running server that boots and serves HTTP
-    // without touching the store never migrates. A deploy carrying a new column
-    // therefore appears to succeed while production keeps the old schema, and
-    // the first thing to notice is a write failing much later. Seen for real:
-    // site_profile.business_terms shipped, the image was live, and the column
-    // was still absent until something happened to run a query.
-    // Non-fatal: the store is optional for some deployments, and refusing to
-    // serve because of it would turn a degraded feature into an outage.
+    // In consolidated mode only tts-data migrations own schema. Never initialise
+    // a retiring database, even if its old DATABASE_URL is still in the environment.
     try {
-      const { ensureSchema } = await import("./store/db.js");
-      await ensureSchema();
+      const { centralQuery } = await import("./store/central.js");
+      await centralQuery("select 1 from seo.obs_search_performance_query_page_latest limit 0");
     } catch (error) {
-      console.error(
-        `WARNING: could not apply the database schema at startup: ${
-          error instanceof Error ? error.message : String(error)
-        }`
-      );
+      const detail = error instanceof Error ? error.message : String(error);
+      const { centralStoreFailureAction } = await import("./store/central-startup.js");
+      if (centralStoreFailureAction(process.env.NODE_ENV) === "refuse") {
+        console.error(
+          `Refusing to start: SEO measurement storage is unreachable when NODE_ENV=production. ${detail}`
+        );
+        process.exit(1);
+      }
+      console.error(`WARNING: SEO measurement storage is unavailable at startup: ${detail}`);
     }
     // Pass the factory, not the instance: the HTTP transport builds one server
     // per client session so several agents can work concurrently.
-    await startSseServer(createMcpServer, port);
+    //
+    // MCP_BIND_HOST is an explicit bind override for owned verification runs: the
+    // default is unchanged (all interfaces, which containers need), and setting it
+    // to 127.0.0.1 is what makes a local probe's listener actually loopback rather
+    // than merely addressed as loopback.
+    const bindHost = process.env.MCP_BIND_HOST?.trim() || undefined;
+    await startSseServer(createMcpServer, port, bindHost);
   } else {
     const transport = new StdioServerTransport();
     await server.connect(transport);

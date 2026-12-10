@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Mock googleapis before importing anything that uses it
 vi.mock('googleapis', () => ({
@@ -27,7 +27,8 @@ vi.mock('../src/google/client', () => ({
   getSearchConsoleClient: vi.fn().mockResolvedValue(mockSearchConsoleClient),
 }));
 
-import { inspectBatch as inspectBatchGoogle } from '../src/google/tools/inspection';
+import { inspectBatch as guardedBatch } from '../src/google/tools/inspection';
+const inspectBatchGoogle = (site: string, urls: string[]) => guardedBatch(site, urls, 'en-US', {operationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', context: {purpose: 'synthetic batch'}});
 import { inspectBatch as inspectBatchBing } from '../src/bing/tools/inspection';
 
 // Mock Bing client using vi.hoisted to avoid hoisting issues
@@ -42,7 +43,17 @@ vi.mock('../src/bing/client', () => ({
 describe('Batch Inspection Tool', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        vi.stubEnv('TTS_DATA_API_URL', 'http://synthetic.test');
+        vi.stubEnv('TTS_DATA_API_TOKEN', 'synthetic');
+        vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+            const body = JSON.parse(init.body as string);
+            const receipt = url.includes('reserve_')
+                ? {admitted: true, reason: 'admitted', request_id: body.p_request_id, attempted_at: '2026-12-10T00:00:00Z'}
+                : {finished: true, reason: 'finished', request_id: body.p_request_id, outcome: body.p_outcome, finished_at: '2026-12-10T00:00:01Z'};
+            return new Response(JSON.stringify(receipt), {headers: {'Preference-Applied': 'tx=commit'}});
+        }));
     });
+    afterEach(() => {vi.unstubAllEnvs(); vi.unstubAllGlobals();});
 
     describe('Google Batch Inspection', () => {
         it('should process multiple URLs in batch', async () => {
@@ -70,7 +81,7 @@ describe('Batch Inspection Tool', () => {
             expect(results[0].result?.inspectionResult?.indexStatusResult?.verdict).toBe('PASS');
         });
 
-        it('should reuse a single client instance for the entire batch instead of per-URL lookups', async () => {
+        it('should resolve each client only after its own admission', async () => {
             const getSearchConsoleClientMock = (await import('../src/google/client')).getSearchConsoleClient;
             vi.mocked(getSearchConsoleClientMock).mockClear();
 
@@ -83,8 +94,8 @@ describe('Batch Inspection Tool', () => {
 
             await inspectBatchGoogle(siteUrl, urls);
 
-            // Verified optimization: Client resolves exactly 1 time instead of N+1 times
-            expect(getSearchConsoleClientMock).toHaveBeenCalledTimes(1);
+            // No eager auth/client resolution before each URL has committed admission.
+            expect(getSearchConsoleClientMock).toHaveBeenCalledTimes(3);
         });
 
         it('should handle errors for individual URLs', async () => {
@@ -102,7 +113,7 @@ describe('Batch Inspection Tool', () => {
 
             expect(results).toHaveLength(2);
             expect(results[0].result).toBeDefined();
-            expect(results[1].error).toBe('API Error');
+            expect(results[1].error).toContain('Google outcome uncertain: API Error');
         });
     });
 

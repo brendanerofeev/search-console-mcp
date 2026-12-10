@@ -14,7 +14,7 @@
  * half the work is untouched.
  */
 import * as cheerio from 'cheerio';
-import { query } from '../store/db.js';
+import { readCentralIndexCoverage } from './index-coverage.js';
 import { getProfile } from '../store/profiles.js';
 
 export type CheckStatus = 'pass' | 'fail' | 'warn' | 'manual' | 'error';
@@ -295,39 +295,32 @@ export async function auditSite(siteUrl: string): Promise<AuditResult> {
         });
     }
 
-    // ---- Indexing coverage (from our archive) -----------------------------
-    const cov = await query<{ total: string; indexed: string; discovered: string; crawled: string }>(
-        `SELECT COUNT(*)::text total,
-                COUNT(*) FILTER (WHERE verdict = 'PASS')::text indexed,
-                COUNT(*) FILTER (WHERE coverage_state ILIKE 'Discovered%')::text discovered,
-                COUNT(*) FILTER (WHERE coverage_state ILIKE 'Crawled%')::text crawled
-           FROM url_status WHERE site_url = $1`,
-        [siteUrl]
-    );
-    const c = cov[0];
-    const total = Number(c?.total ?? 0);
-    const indexed = Number(c?.indexed ?? 0);
-    const ratio = total ? indexed / total : 0;
+    // ---- Indexing coverage (one central, explicitly scoped cache) -----------
+    const coverage = await readCentralIndexCoverage({ siteUrl });
+    const total = Number(coverage.inspected ?? 0);
+    const indexed = Number(coverage.indexed ?? 0);
+    const excluded = Number(coverage.notIndexed ?? 0);
+    const unknown = Number(coverage.unknownInspectionStatus ?? 0);
     add({
         id: 'index-coverage', category: 'technical', priority: 1,
-        title: 'Pages are actually indexed',
-        status: total === 0 ? 'manual' : ratio < 0.5 ? 'fail' : ratio < 0.85 ? 'warn' : 'pass',
-        evidence: total === 0
-            ? 'No URL inspection data yet — run a sync first.'
-            : `${indexed} of ${total} known URLs indexed (${Math.round(ratio * 100)}%). ` +
-              `Discovered-not-indexed: ${c?.discovered ?? 0}. Crawled-not-indexed: ${c?.crawled ?? 0}.`,
-        fix: ratio < 0.85 && total > 0
-            ? 'Work the unindexed pages: "Discovered" usually means weak internal linking or crawl priority; ' +
-              '"Crawled – currently not indexed" is a content-quality verdict and at scale means a site-quality problem.'
-            : '',
+        title: 'Fresh indexing evidence (sample, not whole-site certification)',
+        status: total === 0 ? 'manual' : excluded > 0 || unknown > 0 ? 'warn' : 'pass',
+        evidence: `${indexed} of ${total} fresh cached inspections are indexed; ${excluded} excluded/error, ${unknown} unknown. ` +
+            `${Number(coverage.staleInspections ?? 0)} stale inspections and ${Number(coverage.notYetInspected ?? 0)} historical discovered URLs never inspected are separate. ` +
+            'Historical inventory and intentional exclusions are not automatically current defects.',
+        fix: total === 0
+            ? 'Use the central inspection workflow for a bounded intended-page check; no legacy sync or automatic submission.'
+            : excluded > 0 || unknown > 0
+                ? 'Check intended public URLs, aliases and deliberate exclusions before proposing an indexing/content change. Coverage state alone does not establish the cause.'
+                : '',
     });
 
     // ---- Measurement -------------------------------------------------------
     add({
         id: 'rank-targets', category: 'measurement', priority: 2,
-        title: 'Keyword targets chosen and tracked',
+        title: 'Canonical operational targets recorded',
         status: (profile?.trackedQueries?.length ?? 0) > 0 ? 'pass' : 'fail',
-        evidence: `${profile?.trackedQueries?.length ?? 0} tracked queries on the site profile.`,
+        evidence: `${profile?.trackedQueries?.length ?? 0} canonical operational targets; current collection coverage and historical approval evidence must be checked separately.`,
         fix: (profile?.trackedQueries?.length ?? 0) > 0 ? '' : 'Run the keyword research process and record targets.',
     });
     add({

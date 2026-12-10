@@ -1,111 +1,58 @@
-/**
- * Search-volume tools.
- *
- * WHY these exist as tools at all: `src/dataforseo/volume.ts` has been
- * implemented and correct since the DataForSEO account was bought, but nothing
- * imported it — the same failure that left the backlink module unreachable
- * until 2026-08-20. `seo_keywords_research` advertises "search volume
- * estimates" in its description while only ever reading Search Console, so
- * asking this server for volume returned an empty array and looked like "no
- * demand" rather than "not wired up".
- *
- * That distinction matters more here than almost anywhere else in the server.
- * Search Console shows demand filtered through current visibility, and a term
- * the site has never ranked for is invisible in it (D-007). Without volume,
- * profile-derived keywords stay hypotheses that cannot be ranked against
- * measured terms, which is exactly the decision these tools exist to support.
- */
+/** Explicit-market volume tools backed by durable provider operations. */
 import { keywordVolumes, enrichCandidates } from '../../dataforseo/volume.js';
 
-/**
- * keyword_volume: real Google Ads volume for a batch of terms.
- *
- * DataForSEO bills per CALL, not per keyword, up to 1,000 keywords. So the
- * response reports the cost and the per-keyword cost, to make the batching
- * incentive visible: looking up a shortlist of five costs the same as looking
- * up the whole candidate list.
- *
- * Null and zero are reported separately and never collapsed. Zero means Google
- * measured the term and nobody searches it, which is evidence against a
- * keyword. Null means Google returned no data, which is not evidence of
- * anything. Treating them alike turns "unknown" into "rejected".
- */
-export async function keywordVolumeHandler(args: {
-    keywords: string[];
-    locationName?: string;
-    languageName?: string;
-}) {
-    const { volumes, cost } = await keywordVolumes(args.keywords, {
-        locationName: args.locationName,
-        languageName: args.languageName,
+type RequiredVolumeArgs = { operationId?: string; locationName?: string; languageName?: string };
+function requireOperation(args: RequiredVolumeArgs) {
+    if (typeof args.operationId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(args.operationId)) {
+        throw new Error('Caller-supplied stable UUID operationId is required');
+    }
+    for (const name of ['locationName', 'languageName'] as const) {
+        if (typeof args[name] !== 'string' || !args[name]!.trim() || args[name]!.includes('\u0000')) {
+            throw new Error(`Explicit ${name} is required; no market defaults`);
+        }
+    }
+}
+
+export async function keywordVolumeHandler(args: RequiredVolumeArgs & { keywords: string[] }) {
+    requireOperation(args);
+    const { volumes, ...result } = await keywordVolumes(args.keywords, {
+        operationId: args.operationId, locationName: args.locationName, languageName: args.languageName,
     });
-
-    const measured = volumes.filter((v) => typeof v.searchVolume === 'number');
-    const withDemand = measured.filter((v) => (v.searchVolume ?? 0) > 0);
-    const zero = measured.filter((v) => v.searchVolume === 0).map((v) => v.keyword);
-    const noData = volumes.filter((v) => v.searchVolume === null).map((v) => v.keyword);
-
-    // Highest volume first: the whole point of the call is picking what to chase.
-    const ranked = [...volumes].sort((a, b) => (b.searchVolume ?? -1) - (a.searchVolume ?? -1));
-
-    const totalVolume = withDemand.reduce((sum, v) => sum + (v.searchVolume ?? 0), 0);
-
+    const withDemand = volumes.filter(fact => fact.searchVolume !== null && fact.searchVolume > 0);
+    const zero = volumes.filter(fact => fact.searchVolume === 0).map(fact => fact.keyword);
+    const noData = volumes.filter(fact => fact.searchVolume === null).map(fact => fact.keyword);
     return {
         content: [{
             type: 'text' as const,
             text: JSON.stringify({
-                requested: args.keywords.length,
-                returned: volumes.length,
-                location: args.locationName ?? 'Australia',
-                language: args.languageName ?? 'English',
+                ...result, requested: result.requestedTerms.length, returned: volumes.length,
                 summary: {
-                    withDemand: withDemand.length,
-                    zeroVolume: zero.length,
-                    noData: noData.length,
-                    totalMonthlyVolume: totalVolume,
+                    withDemand: withDemand.length, zeroVolume: zero.length, noData: noData.length,
+                    notReturned: result.notReturned.length,
+                    knownMonthlyVolumeSubtotal: withDemand.reduce((sum, fact) => sum + fact.searchVolume!, 0),
+                    totalMonthlyVolume: noData.length || result.notReturned.length ? null : withDemand.reduce((sum, fact) => sum + fact.searchVolume!, 0),
                 },
-                cost,
-                note:
-                    'Billed per call, not per keyword, up to 1,000 keywords. Zero volume is evidence ' +
-                    'against a keyword; null is missing data and is not. Volume is Google Ads data ' +
-                    'and is not the same thing as Search Console impressions (D-007).',
-                keywords: ranked,
-                zeroVolume: zero,
-                noData,
+                keywords: [...volumes].sort((a, b) => (b.searchVolume ?? -1) - (a.searchVolume ?? -1)),
+                zeroVolume: zero, noData,
+                note: 'Zero is measured; null and notReturned are unknown, not zero. Exact USD strings are canonical; numeric amounts are compatibility displays. Google Ads volume is not Search Console impressions.',
             }, null, 2),
         }],
     };
 }
 
-/**
- * keyword_volume_enrich: attach volume to a site's stored candidates.
- *
- * The batch version above answers "how big is this term". This one answers
- * "rank everything we are already considering", writing search_volume back onto
- * keyword_candidate so keyword_report can order hypotheses against measured
- * terms instead of guessing which matters more.
- */
-export async function keywordVolumeEnrichHandler(args: {
-    siteUrl: string;
-    locationName?: string;
-    limit?: number;
-}) {
+export async function keywordVolumeEnrichHandler(args: RequiredVolumeArgs & { siteUrl: string; limit?: number }) {
+    requireOperation(args);
     const result = await enrichCandidates(args.siteUrl, {
-        locationName: args.locationName,
-        limit: args.limit,
+        operationId: args.operationId, locationName: args.locationName, languageName: args.languageName, limit: args.limit,
     });
-
     return {
         content: [{
             type: 'text' as const,
             text: JSON.stringify({
-                siteUrl: args.siteUrl,
-                ...result,
-                note: result.enriched === 0
-                    ? 'No candidates were missing volume, so nothing was requested and nothing was charged. ' +
-                      'Run keyword_report first if there are no candidates stored yet.'
-                    : 'zeroVolume lists terms Google measured at zero searches, capped at 40. Those are ' +
-                      'evidence against a keyword, unlike terms that simply returned no data.',
+                siteUrl: args.siteUrl, ...result,
+                note: result.chargeState === 'no-provider-charge'
+                    ? 'Durable no-work intent: no eligible mapped terms in the original snapshot; no provider request or charge.'
+                    : 'Only existing uniquely mapped keywords are projected. Zero is measured; null and notReturned are unknown. Recover this operationId rather than requesting again if projection needs repair.',
             }, null, 2),
         }],
     };

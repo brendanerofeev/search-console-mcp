@@ -1,161 +1,46 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-
-/**
- * These tools wrap a PREPAID, metered API. The behaviour worth protecting is
- * not the happy path (DataForSEO returns what it returns) but the guard: a
- * link gap with no comparison set must not reach the network, because an empty
- * result would be indistinguishable from "no opportunities found" while still
- * costing money.
- */
-
-const linkGap = vi.fn();
-const linkProspects = vi.fn();
-const backlinkReport = vi.fn();
-const getProfile = vi.fn();
-
-vi.mock('../src/dataforseo/backlinks.js', () => ({
-    linkGap: (...args: unknown[]) => linkGap(...args),
-    linkProspects: (...args: unknown[]) => linkProspects(...args),
-    backlinkReport: (...args: unknown[]) => backlinkReport(...args),
-}));
-vi.mock('../src/store/profiles.js', () => ({
-    getProfile: (...args: unknown[]) => getProfile(...args),
-}));
-
-const { linkGapHandler, backlinkReportHandler, linkProspectsHandler } = await import('../src/tools/fluent/backlinks.js');
-
-const parse = (res: { content: Array<{ text: string }> }) => JSON.parse(res.content[0].text);
-
-beforeEach(() => {
-    linkGap.mockReset();
-    linkProspects.mockReset();
-    backlinkReport.mockReset();
-    getProfile.mockReset();
-});
-
-describe('link_gap competitor resolution', () => {
-    it('does not call the paid API when no competitors are supplied or recorded', async () => {
-        getProfile.mockResolvedValue({ competitors: [] });
-
-        const out = parse(await linkGapHandler({ siteUrl: 'sc-domain:example.com' }));
-
-        expect(linkGap).not.toHaveBeenCalled();
-        expect(out.total).toBe(0);
-        expect(out.note).toMatch(/nothing was charged/i);
+import {describe,it,expect,vi,beforeEach} from 'vitest';
+/** Library tests exercise paid guards/receipt replay; handlers must preserve caller intent. */
+const {gap,prospects,report,profile}=vi.hoisted(()=>({gap:vi.fn(),prospects:vi.fn(),report:vi.fn(),profile:vi.fn()}));
+vi.mock('../src/dataforseo/backlinks.js',()=>({linkGap:gap,linkProspects:prospects,backlinkReport:report}));
+vi.mock('../src/store/profiles.js',()=>({getProfile:profile}));
+import {linkGapHandler,linkProspectsHandler,backlinkReportHandler} from '../src/tools/fluent/backlinks.js';
+const siteUrl='sc-domain:synthetic.example',operationId='11111111-1111-4111-8111-111111111111';
+const parse=(value:{content:Array<{text:string}>})=>JSON.parse(value.content[0].text);
+beforeEach(()=>{vi.resetAllMocks();gap.mockResolvedValue({domains:[]});prospects.mockResolvedValue({prospects:[]});report.mockResolvedValue({competitors:[]});});
+describe('native backlink tool intent forwarding',()=>{
+    it.each([linkGapHandler,linkProspectsHandler,backlinkReportHandler])('rejects a missing caller operation id before library/profile access',async handler=>{
+        await expect(handler({siteUrl})).rejects.toThrow('operationId');
+        expect(gap).not.toHaveBeenCalled();expect(prospects).not.toHaveBeenCalled();expect(report).not.toHaveBeenCalled();expect(profile).not.toHaveBeenCalled();
     });
-
-    it('does not call the paid API when the site has no profile at all', async () => {
-        getProfile.mockResolvedValue(null);
-
-        await linkGapHandler({ siteUrl: 'sc-domain:example.com' });
-
-        expect(linkGap).not.toHaveBeenCalled();
+    it.each([linkGapHandler,linkProspectsHandler,backlinkReportHandler])('rejects an invalid operation id rather than generating one',async handler=>{
+        await expect(handler({siteUrl,operationId:'new-id'})).rejects.toThrow('operationId');
+        expect(gap).not.toHaveBeenCalled();expect(prospects).not.toHaveBeenCalled();expect(report).not.toHaveBeenCalled();
     });
-
-    it('falls back to competitors recorded on the site profile', async () => {
-        getProfile.mockResolvedValue({ competitors: ['rival-one.com.au', 'rival-two.com.au'] });
-        linkGap.mockResolvedValue({ siteUrl: 'sc-domain:example.com', total: 0, domains: [], note: '' });
-
-        await linkGapHandler({ siteUrl: 'sc-domain:example.com' });
-
-        expect(linkGap).toHaveBeenCalledWith(
-            'sc-domain:example.com',
-            ['rival-one.com.au', 'rival-two.com.au'],
-            40
-        );
+    it('forwards report extras and stable root without pre-resolving mutable profile competitors',async()=>{
+        await backlinkReportHandler({siteUrl,operationId,competitors:['https://www.comp.example/']});
+        expect(report).toHaveBeenCalledWith(siteUrl,['https://www.comp.example/'],{operationId});expect(profile).not.toHaveBeenCalled();
     });
-
-    it('prefers explicit competitors over the profile and never reads it', async () => {
-        linkGap.mockResolvedValue({ siteUrl: 'sc-domain:example.com', total: 0, domains: [], note: '' });
-
-        await linkGapHandler({ siteUrl: 'sc-domain:example.com', competitors: ['explicit.com.au'] });
-
-        expect(getProfile).not.toHaveBeenCalled();
-        expect(linkGap).toHaveBeenCalledWith('sc-domain:example.com', ['explicit.com.au'], 40);
+    it('forwards explicit gap limit and requested competitors',async()=>{
+        await linkGapHandler({siteUrl,operationId,competitors:['comp.example'],limit:5});
+        expect(gap).toHaveBeenCalledWith(siteUrl,['comp.example'],5,{operationId});
     });
-
-    it('passes a caller-supplied limit through', async () => {
-        linkGap.mockResolvedValue({ siteUrl: 'sc-domain:example.com', total: 0, domains: [], note: '' });
-
-        await linkGapHandler({ siteUrl: 'sc-domain:example.com', competitors: ['a.com'], limit: 5 });
-
-        expect(linkGap).toHaveBeenCalledWith('sc-domain:example.com', ['a.com'], 5);
+    it('forwards prospect tuning as part of the same root intent',async()=>{
+        await linkProspectsHandler({siteUrl,operationId,competitors:['comp.example'],perCompetitor:50,limit:10,maxSpamScore:5});
+        expect(prospects).toHaveBeenCalledWith(siteUrl,['comp.example'],{operationId,perCompetitor:50,limit:10,maxSpamScore:5});
     });
-
-    it('returns an empty gap as a finding, not an error', async () => {
-        linkGap.mockResolvedValue({
-            siteUrl: 'sc-domain:example.com',
-            total: 0,
-            domains: [],
-            note: 'No shared referring domains across these competitors.',
-        });
-
-        const out = parse(await linkGapHandler({ siteUrl: 'sc-domain:example.com', competitors: ['a.com'] }));
-
-        expect(out.domains).toEqual([]);
-        expect(out.note).toBeTruthy();
+    it('leaves profile fallback and no-work binding to the replay-aware library',async()=>{
+        await linkGapHandler({siteUrl,operationId});await linkProspectsHandler({siteUrl,operationId});await backlinkReportHandler({siteUrl,operationId});
+        expect(gap).toHaveBeenCalledWith(siteUrl,[],40,{operationId});
+        expect(prospects).toHaveBeenCalledWith(siteUrl,[],{operationId,perCompetitor:undefined,limit:undefined,maxSpamScore:undefined});
+        expect(report).toHaveBeenCalledWith(siteUrl,[],{operationId});expect(profile).not.toHaveBeenCalled();
     });
-});
-
-describe('backlink_report', () => {
-    it('passes extra competitors through to the report', async () => {
-        backlinkReport.mockResolvedValue({ siteUrl: 'sc-domain:example.com', competitors: [] });
-
-        await backlinkReportHandler({ siteUrl: 'sc-domain:example.com', competitors: ['rival.com.au'] });
-
-        expect(backlinkReport).toHaveBeenCalledWith('sc-domain:example.com', ['rival.com.au']);
+    it('returns durable no-work metadata without representing unknown comparison totals as zero',async()=>{
+        gap.mockResolvedValue({operationId,status:'not-dispatched',chargeState:'not-dispatched',total:null,domains:[],costUsdExact:null,note:'No comparison set; nothing was charged.'});
+        const out=parse(await linkGapHandler({siteUrl,operationId}));
+        expect(out).toMatchObject({operationId,status:'not-dispatched',total:null,costUsdExact:null});
     });
-
-    it('defaults extra competitors to an empty list so the profile drives the set', async () => {
-        backlinkReport.mockResolvedValue({ siteUrl: 'sc-domain:example.com', competitors: [] });
-
-        await backlinkReportHandler({ siteUrl: 'sc-domain:example.com' });
-
-        expect(backlinkReport).toHaveBeenCalledWith('sc-domain:example.com', []);
-    });
-
-    it('surfaces the verdict rather than raw numbers alone', async () => {
-        backlinkReport.mockResolvedValue({
-            siteUrl: 'sc-domain:example.com',
-            site: { target: 'example.com', referringMainDomains: 2 },
-            competitors: [{ target: 'rival.com.au', referringMainDomains: 48 }],
-            domainGap: -46,
-            verdict: 'Behind by 46 referring domains',
-            notes: [],
-        });
-
-        const out = parse(await backlinkReportHandler({ siteUrl: 'sc-domain:example.com' }));
-
-        expect(out.domainGap).toBe(-46);
-        expect(out.verdict).toMatch(/behind/i);
-    });
-});
-
-describe('link_prospects', () => {
-    it('does not call the paid API without a comparison set', async () => {
-        getProfile.mockResolvedValue({ competitors: [] });
-        const out = parse(await linkProspectsHandler({ siteUrl: 'sc-domain:example.com' }));
-        expect(linkProspects).not.toHaveBeenCalled();
-        expect(out.note).toMatch(/nothing was charged/i);
-    });
-
-    it('falls back to profile competitors', async () => {
-        getProfile.mockResolvedValue({ competitors: ['a.com', 'b.com'] });
-        linkProspects.mockResolvedValue({ prospects: [] });
-        await linkProspectsHandler({ siteUrl: 'sc-domain:example.com' });
-        expect(linkProspects).toHaveBeenCalledWith('sc-domain:example.com', ['a.com', 'b.com'], {
-            perCompetitor: undefined, limit: undefined, maxSpamScore: undefined,
-        });
-    });
-
-    it('passes tuning options through', async () => {
-        linkProspects.mockResolvedValue({ prospects: [] });
-        await linkProspectsHandler({
-            siteUrl: 'sc-domain:example.com', competitors: ['a.com'],
-            perCompetitor: 50, limit: 10, maxSpamScore: 5,
-        });
-        expect(linkProspects).toHaveBeenCalledWith('sc-domain:example.com', ['a.com'], {
-            perCompetitor: 50, limit: 10, maxSpamScore: 5,
-        });
+    it('surfaces stored-receipt recovery failures without manufacturing another intent',async()=>{
+        gap.mockRejectedValue(new Error(`Recover operationId ${operationId}; no new id`));
+        await expect(linkGapHandler({siteUrl,operationId})).rejects.toThrow(operationId);expect(gap).toHaveBeenCalledTimes(1);
     });
 });

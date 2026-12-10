@@ -48,7 +48,7 @@ Stop exporting CSVs. Start asking your AI agent questions about your site's traf
 
 * 📦 **MCPB One-Click Bundle Support (`.mcpb`)**: Drag and drop bundle installation for Claude Desktop.
 * ⚡ **Parallel Fetch Engine (`engine: "all"`)**: Multi-engine queries fetch Google, Bing, and GA4 concurrently with **50%+ lower latency**.
-* 🔄 **100% Backward Compatibility**: All ~96 legacy tool names continue to work seamlessly via our fallback router. [Read Backward Compatibility Guide →](https://searchconsolemcp.saurabh.app/concepts/backward-compatibility)
+* 🔄 **Backward Compatibility**: the 75 legacy tool names v2.0 promised still resolve — 10 are now simply the registered tools of the same name, 1 (`sites_get`) was removed for returning the wrong data, and the remaining 64 are deprecated but working. [Read Backward Compatibility Guide →](https://searchconsolemcp.saurabh.app/concepts/backward-compatibility)
 
 </details>
 

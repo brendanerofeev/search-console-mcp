@@ -10,7 +10,7 @@ describe("Remote Stateless HTTP/SSE Transport Adaptor (MCP 2026-07-28 Spec)", ()
       version: "1.0.0",
     });
 
-    const instance = await startSseServer(() => server, 3456);
+    const instance = await startSseServer(() => server, 3456, "127.0.0.1");
 
     const healthRes = await new Promise<{ status: number; body: any }>((resolve) => {
       http.get("http://localhost:3456/health", (res) => {
@@ -33,7 +33,7 @@ describe("Remote Stateless HTTP/SSE Transport Adaptor (MCP 2026-07-28 Spec)", ()
       version: "1.0.0",
     });
 
-    const instance = await startSseServer(() => server, 3460);
+    const instance = await startSseServer(() => server, 3460, "127.0.0.1");
 
     let sseReq: http.ClientRequest;
     const sessionId = await new Promise<string>((resolve) => {
@@ -75,7 +75,7 @@ describe("Remote Stateless HTTP/SSE Transport Adaptor (MCP 2026-07-28 Spec)", ()
       version: "1.0.0",
     });
 
-    const instance = await startSseServer(() => server, 3458);
+    const instance = await startSseServer(() => server, 3458, "127.0.0.1");
 
     const res = await new Promise<{ status: number }>((resolve) => {
       const req = http.request(
@@ -96,7 +96,7 @@ describe("Remote Stateless HTTP/SSE Transport Adaptor (MCP 2026-07-28 Spec)", ()
       version: "1.0.0",
     });
 
-    const instance = await startSseServer(() => server, 3459);
+    const instance = await startSseServer(() => server, 3459, "127.0.0.1");
 
     const res = await new Promise<{ status: number; body: any }>((resolve) => {
       const req = http.request(
@@ -123,7 +123,7 @@ describe("Remote Stateless HTTP/SSE Transport Adaptor (MCP 2026-07-28 Spec)", ()
       version: "1.0.0",
     });
 
-    const instance = await startSseServer(() => server, 3457);
+    const instance = await startSseServer(() => server, 3457, "127.0.0.1");
 
     const res = await new Promise<{ status: number }>((resolve) => {
       http.get("http://localhost:3457/unknown-path", (res) => {
@@ -157,7 +157,7 @@ describe("Remote Stateless HTTP/SSE Transport Adaptor (MCP 2026-07-28 Spec)", ()
         async () => ({ content: [{ type: "text" as const, text: "pong" }] }),
       );
       return server;
-    }, port);
+    }, port, "127.0.0.1");
 
     const post = async (body: unknown, sessionId?: string) =>
       fetch(`http://localhost:${port}/mcp`, {

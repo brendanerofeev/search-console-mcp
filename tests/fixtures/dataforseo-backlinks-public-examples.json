@@ -1,0 +1,36 @@
+{
+  "note": "Structural excerpts from official public examples, with all domains/task ids replaced by synthetic values and item lists trimmed to one matching items_count. These are not live calls, customer exports or current-price quotes.",
+  "sources": {
+    "summary": "https://docs.dataforseo.com/v3/backlinks/summary/live/",
+    "referring": "https://docs.dataforseo.com/v3/backlinks/referring_domains/live/",
+    "intersection": "https://docs.dataforseo.com/v3/backlinks/domain_intersection/live/"
+  },
+  "summary": {
+    "status_code": 20000, "cost": 0.024036,
+    "tasks": [{ "id": "synthetic-summary-task", "status_code": 20000, "cost": 0.024036,
+      "data": { "api": "backlinks", "function": "summary", "target": "synthetic-owner.example", "internal_list_limit": 10, "include_subdomains": true, "backlinks_status_type": "all" },
+      "result": [{ "target": "synthetic-owner.example", "first_seen": "2020-01-18 11:50:58 +00:00", "lost_date": null, "rank": 371, "backlinks": 41245, "backlinks_spam_score": 8, "broken_backlinks": 209, "referring_domains": 12372, "referring_main_domains": 11438 }]
+    }]
+  },
+  "referring": {
+    "status_code": 20000, "cost": 0.02015,
+    "tasks": [{ "id": "synthetic-referring-task", "status_code": 20000, "cost": 0.02015,
+      "data": { "api": "backlinks", "function": "referring_domains", "target": "synthetic-owner.example", "limit": 5 },
+      "result": [{ "target": "synthetic-owner.example", "total_count": 131, "items_count": 1,
+        "items": [{ "type": "backlinks_referring_domain", "domain": "synthetic-referrer.example", "rank": 302, "backlinks": 9864, "first_seen": "2021-10-16 16:46:16 +00:00", "lost_date": null, "backlinks_spam_score": 0, "broken_backlinks": 0, "referring_pages_nofollow": 0 }]
+      }]
+    }]
+  },
+  "intersection": {
+    "status_code": 20000, "cost": 0.02015,
+    "tasks": [{ "id": "synthetic-intersection-task", "status_code": 20000, "cost": 0.02015,
+      "data": { "api": "backlinks", "function": "domain_intersection", "targets": { "1": "comp-one.example", "2": "comp-two.example" }, "exclude_targets": ["synthetic-owner.example"], "limit": 5 },
+      "result": [{ "targets": { "1": "comp-one.example", "2": "comp-two.example" }, "total_count": 40921, "items_count": 1,
+        "items": [{ "domain_intersection": {
+          "1": { "type": "backlinks_domain_intersection", "target": "www.synthetic-referrer.example", "rank": 113, "backlinks": 547189, "first_seen": "2022-06-17 19:02:31 +00:00", "lost_date": null, "backlinks_spam_score": 0 },
+          "2": { "type": "backlinks_domain_intersection", "target": "www.synthetic-referrer.example", "rank": 0, "backlinks": 87, "first_seen": "2023-01-10 08:03:13 +00:00", "lost_date": null, "backlinks_spam_score": 0 }
+        }, "summary": { "intersections_count": 2 } }]
+      }]
+    }]
+  }
+}
