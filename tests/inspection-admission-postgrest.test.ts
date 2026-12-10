@@ -5,7 +5,6 @@ import {copyFileSync, mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import pg from 'pg';
-import {loadMigrations, migrate, MIGRATIONS_DIR} from '../../seo-consolidation-data/src/db/migrate.js';
 const google = vi.hoisted(() => ({inspect: vi.fn(), client: vi.fn()}));
 vi.mock('../src/google/client.js', () => ({getSearchConsoleClient: google.client}));
 import {inspectUrl, inspectBatch} from '../src/google/tools/inspection.js';
@@ -27,6 +26,8 @@ const docker = (...args: string[]) => execFileSync('docker', args, {encoding: 'u
 // checksum are asserted below so this receipt is tied to the exact applied bytes.
 describe.skipIf(!enabled)('actual isolated PostgREST + full current chain + actual MCP inspection handlers', () => {
   beforeAll(async () => {
+    // Sibling DATA checkout exists only in the local opt-in rehearsal, never on a clean CI runner.
+    const {loadMigrations, migrate, MIGRATIONS_DIR} = await import('../../seo-consolidation-data/src/db/migrate.js');
     const approved = JSON.parse(docker('inspect', 'seo-consolidation-audit-db'))[0];
     expect(approved.Name).toBe('/seo-consolidation-audit-db');
     expect(approved.NetworkSettings.Ports['5432/tcp']).toContainEqual({HostIp: '127.0.0.1', HostPort: '55462'});
